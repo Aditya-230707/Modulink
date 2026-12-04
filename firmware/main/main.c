@@ -8,12 +8,13 @@
 #include "esp_heap_caps.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "driver/i2c.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 
-/* Modulink v0.2: white-theme UI foundation.
- * Display-only until CST816T touch and LVGL are integrated.
+/* Modulink v0.3: white-theme UI with polled CST816T touch.
+ * Uses the existing lightweight framebuffer renderer; LVGL is a future milestone.
  * GPIO assignments and panel offset are retained from the v0.1 firmware.
  */
 #define LCD_W 240
@@ -25,6 +26,10 @@
 #define LCD_RST 8
 #define LCD_BL 15
 #define STRIP_H 20
+#define TOUCH_SDA 11
+#define TOUCH_SCL 10
+#define TOUCH_ADDR 0x15
+#define TOUCH_PORT I2C_NUM_0
 
 #define C_WHITE 0xFFFF
 #define C_BG 0xFFFF
@@ -39,6 +44,10 @@ static const char *TAG = "MODULINK";
 static esp_lcd_panel_handle_t lcd;
 static uint16_t *frame;
 static uint16_t *strip;
+static int current_page = -1; /* -1 = home, 0..5 = app pages */
+static const char *app_names[] = {
+    "CAMERA", "AUDIO", "MODULES", "SENSORS", "WIRELESS", "SETTINGS"
+};
 
 static uint16_t swap16(uint16_t c) { return (uint16_t)((c << 8) | (c >> 8)); }
 
@@ -124,7 +133,7 @@ static void draw_home(void)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.2", 1, C_MUTED);
+    draw_text(169, 17, "V0.3", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
 
     draw_text(13, 49, "HOME", 2, C_DARK);
@@ -138,7 +147,7 @@ static void draw_home(void)
     app_tile(124, 201, "SETTINGS", "T");
 
     rect(12, 261, 216, 1, C_BORDER);
-    center_text(267, "UI PREVIEW", 1, C_GREEN);
+    center_text(267, "TAP AN APP TO OPEN", 1, C_GREEN);
 }
 
 static void flush_screen(void)
@@ -152,6 +161,85 @@ static void flush_screen(void)
          */
         vTaskDelay(pdMS_TO_TICKS(20));
     }
+}
+
+
+static void draw_page(int page)
+{
+    rect(0, 0, LCD_W, LCD_H, C_BG);
+    rect(0, 0, LCD_W, 4, C_BLUE);
+    draw_text(12, 14, "MODULINK", 2, C_DARK);
+    draw_text(169, 17, "V0.3", 1, C_MUTED);
+    rect(12, 37, 216, 1, C_BORDER);
+    card(12, 48, 66, 30);
+    draw_text(23, 59, "BACK", 1, C_BLUE);
+    draw_text(12, 95, app_names[page], 2, C_DARK);
+    rect(12, 123, 216, 1, C_BORDER);
+    if (page == 5) {
+        draw_text(12, 142, "DEVICE SETTINGS", 1, C_MUTED);
+        card(12, 164, 216, 49);
+        draw_text(22, 174, "MODULINK V0.3", 1, C_DARK);
+        draw_text(22, 193, "ESP32 S3", 1, C_MUTED);
+    } else {
+        draw_text(12, 145, "COMING SOON", 1, C_MUTED);
+    }
+    center_text(267, "TOUCH NAVIGATION", 1, C_GREEN);
+}
+
+static esp_err_t touch_init(void)
+{
+    i2c_config_t config = {
+        .mode = I2C_MODE_MASTER,
+        .sda_io_num = TOUCH_SDA,
+        .scl_io_num = TOUCH_SCL,
+        .sda_pullup_en = GPIO_PULLUP_ENABLE,
+        .scl_pullup_en = GPIO_PULLUP_ENABLE,
+        .master.clk_speed = 100000,
+    };
+    esp_err_t err = i2c_param_config(TOUCH_PORT, &config);
+    if (err != ESP_OK) return err;
+    err = i2c_driver_install(TOUCH_PORT, config.mode, 0, 0, 0);
+    if (err != ESP_OK) return err;
+    /* Read the touch count register to check whether the controller responds. */
+    uint8_t reg = 0x02, count = 0;
+    return i2c_master_write_read_device(TOUCH_PORT, TOUCH_ADDR,
+                                         &reg, 1, &count, 1,
+                                         pdMS_TO_TICKS(100));
+}
+
+static bool touch_read(int *x, int *y)
+{
+    /* CST816T: 0x02 touch count, 0x03/04 X, 0x05/06 Y. */
+    uint8_t reg = 0x02, data[5] = {0};
+    if (i2c_master_write_read_device(TOUCH_PORT, TOUCH_ADDR,
+                                      &reg, 1, data, sizeof(data),
+                                      pdMS_TO_TICKS(50)) != ESP_OK)
+        return false;
+    if ((data[0] & 0x0f) == 0) return false;
+    *x = ((data[1] & 0x0f) << 8) | data[2];
+    *y = ((data[3] & 0x0f) << 8) | data[4];
+    return *x >= 0 && *x < LCD_W && *y >= 0 && *y < LCD_H;
+}
+
+static void handle_tap(int x, int y)
+{
+    ESP_LOGI(TAG, "Touch: x=%d y=%d page=%d", x, y, current_page);
+    if (current_page >= 0) {
+        if (x >= 12 && x < 78 && y >= 48 && y < 78) {
+            current_page = -1;
+            draw_home();
+            flush_screen();
+        }
+        return;
+    }
+    if (x < 12 || x >= 228 || y < 91 || y >= 250) return;
+    int col = x < 116 ? 0 : (x >= 124 ? 1 : -1);
+    int row = y < 140 ? 0 : (y >= 146 && y < 195 ? 1 :
+                           (y >= 201 && y < 250 ? 2 : -1));
+    if (col < 0 || row < 0) return;
+    current_page = row * 2 + col;
+    draw_page(current_page);
+    flush_screen();
 }
 
 static void lcd_init(void)
@@ -194,7 +282,7 @@ static void lcd_init(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting Modulink white UI preview v0.2");
+    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.3");
     lcd_init();
     frame = heap_caps_malloc(LCD_W * LCD_H * sizeof(uint16_t),
                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -207,6 +295,20 @@ void app_main(void)
     draw_home();
     flush_screen();
     ESP_ERROR_CHECK(gpio_set_level(LCD_BL, 1));
-    ESP_LOGI(TAG, "White UI preview displayed (touch not yet implemented)");
-    while (true) vTaskDelay(pdMS_TO_TICKS(1000));
+    ESP_LOGI(TAG, "Home displayed; initializing CST816T touch");
+    esp_err_t touch_err = touch_init();
+    if (touch_err != ESP_OK) {
+        ESP_LOGE(TAG, "Touch initialization failed: %s", esp_err_to_name(touch_err));
+        ESP_LOGW(TAG, "Display remains available; check touch wiring/pins");
+        while (true) vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    ESP_LOGI(TAG, "CST816T detected on I2C address 0x15");
+    bool was_pressed = false;
+    while (true) {
+        int x = 0, y = 0;
+        bool pressed = touch_read(&x, &y);
+        if (pressed && !was_pressed) handle_tap(x, y);
+        was_pressed = pressed;
+        vTaskDelay(pdMS_TO_TICKS(35));
+    }
 }
