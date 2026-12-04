@@ -38,3 +38,9 @@ The camera and audio cartridges are removable only when power is off. Their powe
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Modulink v0.3 — touchscreen navigation (experimental)
+
+The `feature/modulink-touch-ui-v03` branch adds polling of the CST816T touchscreen over I²C (GPIO11 SDA, GPIO10 SCL, address `0x15`). Tapping a home tile opens a page; tapping **BACK** returns Home. Settings shows device/version information; the other apps are placeholders. This retains the custom framebuffer and white theme rather than adding LVGL yet.
+
+**Not yet hardware tested:** Build and flash this feature branch before merging. Check the ESP-IDF monitor for `CST816T detected` and `Touch: x=... y=...` messages. Touch orientation and register behavior may need adjustment for the particular board revision. If touch initialization fails, the home screen remains displayed and an error is logged. The code uses ESP-IDF's legacy I²C driver as a small first step.
