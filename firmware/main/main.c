@@ -48,6 +48,7 @@ static SemaphoreHandle_t lcd_done;
 static radio_snapshot_t radios;
 static unsigned rendered_revision;
 static int list_page, selected_wifi = -1, keyboard_mode;
+static bool show_password; /* Hidden by default; user can toggle visibility. */
 static char password[64];
 static size_t password_len;
 enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8 };
@@ -366,13 +367,44 @@ static void draw_radio_list(bool wifi)
     }
 }
 
-static const char *keys(void)
+/* QWERTY rows share geometry with the touch hitboxes. */
+static const char *keyboard_row(int row)
 {
-    switch (keyboard_mode) {
-    case 1: return "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    case 2: return "!@#$%^&*()-_+=[]{};:'\",.<>?/\\|`~";
-    default: return "abcdefghijklmnopqrstuvwxyz0123456789";
+    static const char *lower[4] = {
+        "qwertyuiop", "asdfghjkl", "zxcvbnm", "0123456789"
+    };
+    static const char *upper[4] = {
+        "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM", "0123456789"
+    };
+    static const char *symbols[4] = {
+        "!@#$%^&*()", "-_+=[]{};", ":'\",.<>", "?/\\|`~"
+    };
+    if (row < 0 || row >= 4) return "";
+    return (keyboard_mode == 2 ? symbols :
+            keyboard_mode == 1 ? upper : lower)[row];
+}
+
+static int keyboard_row_x(int row)
+{
+    int count = (int)strlen(keyboard_row(row));
+    return (LCD_W - count * 22) / 2;
+}
+
+/* Returns 0 for touches outside keys, including the gaps. */
+static char keyboard_key_at(int x, int y)
+{
+    for (int row = 0; row < 4; row++) {
+        int top = 108 + row * 28;
+        if (y < top || y >= top + 24) continue;
+        const char *keys = keyboard_row(row);
+        int left = keyboard_row_x(row);
+        if (x < left) return 0;
+        int col = (x - left) / 22;
+        if (col < 0 || col >= (int)strlen(keys)) return 0;
+        if (x >= left + col * 22 + 21) return 0;
+        return keys[col];
     }
+    return 0;
 }
 
 static void wipe_password(void)
@@ -380,6 +412,7 @@ static void wipe_password(void)
     volatile char *p = password;
     for (size_t i = 0; i < sizeof(password); i++) p[i] = 0;
     password_len = 0;
+    show_password = false;
 }
 
 static void draw_password(void)
@@ -387,25 +420,38 @@ static void draw_password(void)
     radio_header("PASSWORD");
     if (selected_wifi >= 0 && selected_wifi < radios.wifi_count)
         short_text(12, 61, radios.wifi_peers[selected_wifi].name, 36, C_DARK);
-    char mask[33];
+
+    /* Only the last 28 characters fit on this 240-pixel display. */
+    char display[29];
     size_t visible = password_len > 28 ? 28 : password_len;
-    memset(mask, '*', visible);
-    mask[visible] = 0;
+    if (show_password) {
+        memcpy(display, password + password_len - visible, visible);
+    } else {
+        memset(display, '*', visible);
+    }
+    display[visible] = 0;
     card(12, 76, 216, 28);
-    short_text(18, 86, visible ? mask : "Enter 8-63 characters", 28, C_DARK);
+    short_text(18, 86, visible ? display : "Enter 8-63 characters", 28, C_DARK);
     char count[8];
     snprintf(count, sizeof(count), "%u", (unsigned)password_len);
     draw_text(208, 86, count, 1, C_MUTED);
-    const char *k = keys();
-    for (size_t i = 0; i < strlen(k); i++) {
-        char label[2] = {k[i],0};
-        int x = 10 + (i%10)*22, y = 112 + (i/10)*29;
-        button_at(x, y, 21, 27, label);
+
+    for (int row = 0; row < 4; row++) {
+        const char *keys = keyboard_row(row);
+        int left = keyboard_row_x(row);
+        int top = 108 + row * 28;
+        for (int col = 0; keys[col]; col++) {
+            char label[2] = { keys[col], 0 };
+            button_at(left + col * 22, top, 21, 24, label);
+        }
     }
-    button_at(10, 230, 52, 40, keyboard_mode == 0 ? "abc" : keyboard_mode == 1 ? "ABC" : "!@#");
-    button_at(64, 230, 52, 40, "SPACE");
-    button_at(118, 230, 44, 40, "DEL");
-    button_at(164, 230, 66, 40, "JOIN");
+
+    button_at(10, 222, 50, 22, keyboard_mode == 1 ? "LOWER" : "SHIFT");
+    button_at(64, 222, 50, 22, keyboard_mode == 2 ? "ABC" : "SYM");
+    button_at(118, 222, 50, 22, show_password ? "HIDE" : "SHOW");
+    button_at(172, 222, 58, 22, "DEL");
+    button_at(10, 248, 104, 26, "SPACE");
+    button_at(122, 248, 108, 26, "JOIN");
 }
 
 static void redraw(void)
@@ -425,22 +471,37 @@ static void handle_tap(int x, int y)
 {
     // Do not log touch coordinates: keyboard touches could reveal passwords.
     if (current_page == PAGE_PASSWORD) {
-        if (hit(x,y,12,12,56,30)) {
-            wipe_password(); current_page = PAGE_WIFI;
-        } else if (hit(x,y,10,112,220,116)) {
-            int i = ((y-112)/29)*10 + (x-10)/22;
-            if ((size_t)i < strlen(keys()) && password_len < 63) {
-                password[password_len++] = keys()[i]; password[password_len] = 0;
+        if (hit(x, y, 12, 12, 56, 30)) {
+            wipe_password();
+            current_page = PAGE_WIFI;
+        } else if (hit(x, y, 10, 222, 50, 22)) {
+            keyboard_mode = keyboard_mode == 1 ? 0 : 1;
+        } else if (hit(x, y, 64, 222, 50, 22)) {
+            keyboard_mode = keyboard_mode == 2 ? 0 : 2;
+        } else if (hit(x, y, 118, 222, 50, 22)) {
+            show_password = !show_password;
+        } else if (hit(x, y, 172, 222, 58, 22)) {
+            if (password_len) password[--password_len] = 0;
+        } else if (hit(x, y, 10, 248, 104, 26)) {
+            if (password_len < 63) {
+                password[password_len++] = ' ';
+                password[password_len] = 0;
             }
-        } else if (hit(x,y,10,230,52,40)) keyboard_mode = (keyboard_mode+1)%3;
-        else if (hit(x,y,64,230,52,40) && password_len < 63) {
-            password[password_len++] = ' '; password[password_len] = 0;
-        } else if (hit(x,y,118,230,44,40) && password_len) password[--password_len] = 0;
-        else if (hit(x,y,164,230,66,40) && password_len >= 8) {
-            radio_wifi_connect(selected_wifi, password);
-            wipe_password(); current_page = PAGE_WIFI;
+        } else if (hit(x, y, 122, 248, 108, 26)) {
+            if (password_len >= 8) {
+                radio_wifi_connect(selected_wifi, password);
+                wipe_password();
+                current_page = PAGE_WIFI;
+            }
+        } else {
+            char key = keyboard_key_at(x, y);
+            if (key && password_len < 63) {
+                password[password_len++] = key;
+                password[password_len] = 0;
+            }
         }
-        redraw(); return;
+        redraw();
+        return;
     }
     if (current_page == PAGE_WIFI || current_page == PAGE_BLE) {
         bool wifi = current_page == PAGE_WIFI;
