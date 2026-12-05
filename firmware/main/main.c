@@ -1,8 +1,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "wireless.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -13,10 +16,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 
-/* Modulink v0.3: white-theme UI with polled CST816T touch.
- * Uses the existing lightweight framebuffer renderer; LVGL is a future milestone.
- * GPIO assignments and panel offset are retained from the v0.1 firmware.
- */
+/* Modulink v0.4: white touch launcher and live radio controls. */
 #define LCD_W 240
 #define LCD_H 280
 #define LCD_MOSI 7
@@ -44,6 +44,15 @@ static const char *TAG = "MODULINK";
 static esp_lcd_panel_handle_t lcd;
 static uint16_t *frame;
 static uint16_t *strip;
+static SemaphoreHandle_t lcd_done;
+static radio_snapshot_t radios;
+static unsigned rendered_revision;
+static int list_page, selected_wifi = -1, keyboard_mode;
+static bool show_password; /* Hidden by default; user can toggle visibility. */
+static bool password_too_short;
+static char password[64];
+static size_t password_len;
+enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8 };
 static int current_page = -1; /* -1 = home, 0..5 = app pages */
 static const char *app_names[] = {
     "CAMERA", "AUDIO", "MODULES", "SENSORS", "WIRELESS", "SETTINGS"
@@ -93,6 +102,37 @@ static const uint8_t *glyph(char c)
     static const uint8_t dash[7] = {0,0,0,31,0,0,0};
     if (c >= 'A' && c <= 'Z') return letters[c - 'A'];
     if (c >= '0' && c <= '9') return digits[c - '0'];
+    static const uint8_t lower[26][7] = {
+        {0,0,14,1,15,17,15},{16,16,22,25,17,17,30},
+        {0,0,14,17,16,17,14},{1,1,13,19,17,17,15},
+        {0,0,14,17,31,16,14},{6,9,8,28,8,8,8},
+        {0,0,15,17,15,1,14},{16,16,22,25,17,17,17},
+        {4,0,12,4,4,4,14},{2,0,6,2,2,18,12},
+        {16,16,18,20,24,20,18},{12,4,4,4,4,4,14},
+        {0,0,26,21,21,21,21},{0,0,22,25,17,17,17},
+        {0,0,14,17,17,17,14},{0,0,30,17,30,16,16},
+        {0,0,15,17,15,1,1},{0,0,22,25,16,16,16},
+        {0,0,15,16,14,1,30},{8,8,28,8,8,9,6},
+        {0,0,17,17,17,19,13},{0,0,17,17,17,10,4},
+        {0,0,17,17,21,21,10},{0,0,17,10,4,10,17},
+        {0,0,17,17,15,1,14},{0,0,31,2,4,8,31}
+    };
+    static const char symbols[] = "!@#$%^&*()_+=[]{};:'\",<>?/\\|`~";
+    static const uint8_t shapes[][7] = {
+        {4,4,4,4,4,0,4},{14,17,23,21,23,16,14},{10,31,10,10,31,10,0},
+        {4,15,20,14,5,30,4},{25,25,2,4,8,19,19},{4,10,17,0,0,0,0},
+        {12,18,20,8,21,18,13},{0,21,14,31,14,21,0},{2,4,8,8,8,4,2},
+        {8,4,2,2,2,4,8},{0,0,0,0,0,0,31},{0,4,4,31,4,4,0},
+        {0,0,31,0,31,0,0},{14,8,8,8,8,8,14},{14,2,2,2,2,2,14},
+        {3,4,4,8,4,4,3},{24,4,4,2,4,4,24},{0,12,12,0,12,4,8},
+        {0,12,12,0,12,12,0},{4,4,8,0,0,0,0},{10,10,0,0,0,0,0},
+        {0,0,0,0,12,4,8},{2,4,8,16,8,4,2},{8,4,2,1,2,4,8},
+        {14,17,1,2,4,0,4},{1,2,4,8,16,0,0},{16,8,4,2,1,0,0},
+        {4,4,4,4,4,4,4},{8,4,0,0,0,0,0},{0,0,9,22,0,0,0}
+    };
+    if (c >= 'a' && c <= 'z') return lower[c - 'a'];
+    const char *sym = strchr(symbols, c);
+    if (c && sym) return shapes[sym - symbols];
     if (c == '.') return dot;
     if (c == '-') return dash;
     return blank;
@@ -117,8 +157,11 @@ static void center_text(int y, const char *s, int scale, uint16_t color)
 
 static void card(int x, int y, int w, int h)
 {
-    rect(x, y, w, h, C_BORDER);
-    rect(x + 1, y + 1, w - 2, h - 2, C_PANEL);
+    // Small clipped corners keep cards soft without extra rendering dependencies.
+    rect(x + 2, y, w - 4, h, C_BORDER);
+    rect(x, y + 2, w, h - 4, C_BORDER);
+    rect(x + 2, y + 1, w - 4, h - 2, C_PANEL);
+    rect(x + 1, y + 2, w - 2, h - 4, C_PANEL);
 }
 
 static void app_tile(int x, int y, const char *label, const char *symbol)
@@ -133,7 +176,7 @@ static void draw_home(void)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.3", 1, C_MUTED);
+    draw_text(169, 17, "V0.4", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
 
     draw_text(13, 49, "HOME", 2, C_DARK);
@@ -147,7 +190,9 @@ static void draw_home(void)
     app_tile(124, 201, "SETTINGS", "T");
 
     rect(12, 261, 216, 1, C_BORDER);
-    center_text(267, "TAP AN APP TO OPEN", 1, C_GREEN);
+    center_text(267, radios.wifi == RADIO_CONNECTED ?
+                (radios.ble == RADIO_CONNECTED ? "WIFI + BLE CONNECTED" : "WIFI CONNECTED") :
+                (radios.ble == RADIO_CONNECTED ? "BLE CONNECTED" : "TAP AN APP TO OPEN"), 1, C_GREEN);
 }
 
 static void flush_screen(void)
@@ -156,10 +201,9 @@ static void flush_screen(void)
         memcpy(strip, &frame[y * LCD_W], LCD_W * STRIP_H * sizeof(uint16_t));
         ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(
             lcd, 0, y, LCD_W, y + STRIP_H, strip));
-        /* The existing v0.1 driver uses a delay before reusing DMA memory.
-         * Replace with an explicit transfer-complete callback during LVGL porting.
-         */
-        vTaskDelay(pdMS_TO_TICKS(20));
+        // Wait for the DMA completion ISR before reusing this memory.
+        if (xSemaphoreTake(lcd_done, pdMS_TO_TICKS(1000)) != pdTRUE)
+            ESP_ERROR_CHECK(ESP_ERR_TIMEOUT);
     }
 }
 
@@ -169,7 +213,7 @@ static void draw_page(int page)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.3", 1, C_MUTED);
+    draw_text(169, 17, "V0.4", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
     card(12, 48, 66, 30);
     draw_text(23, 59, "BACK", 1, C_BLUE);
@@ -178,7 +222,7 @@ static void draw_page(int page)
     if (page == 5) {
         draw_text(12, 142, "DEVICE SETTINGS", 1, C_MUTED);
         card(12, 164, 216, 49);
-        draw_text(22, 174, "MODULINK V0.3", 1, C_DARK);
+        draw_text(22, 174, "MODULINK V0.4", 1, C_DARK);
         draw_text(22, 193, "ESP32 S3", 1, C_MUTED);
     } else {
         draw_text(12, 145, "COMING SOON", 1, C_MUTED);
@@ -221,15 +265,292 @@ static bool touch_read(int *x, int *y)
     return *x >= 0 && *x < LCD_W && *y >= 0 && *y < LCD_H;
 }
 
+static bool hit(int x, int y, int left, int top, int w, int h)
+{
+    return x >= left && x < left + w && y >= top && y < top + h;
+}
+
+static void button_at(int x, int y, int w, int h, const char *label)
+{
+    card(x, y, w, h);
+    draw_text(x + (w - (int)strlen(label)*6)/2, y + (h-7)/2, label, 1, C_BLUE);
+}
+
+static void short_text(int x, int y, const char *s, size_t max, uint16_t color)
+{
+    char buf[40];
+    size_t n = strlen(s);
+    if (n > max) n = max;
+    if (n >= sizeof(buf)) n = sizeof(buf)-1;
+    for (size_t i = 0; i < n; i++)
+        buf[i] = (s[i] >= 32 && s[i] <= 126) ? s[i] : '?';
+    buf[n] = 0;
+    draw_text(x, y, buf, 1, color);
+}
+
+static void radio_header(const char *label)
+{
+    rect(0, 0, LCD_W, LCD_H, C_BG);
+    rect(0, 0, LCD_W, 4, C_BLUE);
+    button_at(12, 12, 56, 30, "BACK");
+    draw_text(80, 19, label, 2, C_DARK);
+    rect(12, 51, 216, 1, C_BORDER);
+}
+
+static const char *state_name(radio_state_t s)
+{
+    switch (s) {
+    case RADIO_OFF: return "Idle";
+    case RADIO_STARTING: return "Starting";
+    case RADIO_IDLE: return "Ready";
+    case RADIO_SCANNING: return "Scanning";
+    case RADIO_CONNECTING: return "Connecting";
+    case RADIO_CONNECTED: return "Connected";
+    default: return "Check status";
+    }
+}
+
+static void draw_wireless(void)
+{
+    radio_header("WIRELESS");
+    card(12, 67, 216, 77);
+    draw_text(24, 80, "WI-FI", 2, C_DARK);
+    short_text(24, 107, radios.wifi_on ? state_name(radios.wifi) : "Off", 26, C_MUTED);
+    draw_text(206, 100, ">", 2, C_BLUE);
+    card(12, 155, 216, 77);
+    draw_text(24, 168, "BLUETOOTH", 2, C_DARK);
+    short_text(24, 196, state_name(radios.ble), 26, C_MUTED);
+    draw_text(206, 187, ">", 2, C_BLUE);
+    center_text(253, "2.4 GHZ WIFI / BLE", 1, C_MUTED);
+}
+
+static void draw_radio_list(bool wifi)
+{
+    radio_state_t state = wifi ? radios.wifi : radios.ble;
+    const radio_peer_t *items = wifi ? radios.wifi_peers : radios.ble_peers;
+    int count = wifi ? radios.wifi_count : radios.ble_count;
+    radio_header(wifi ? "WI-FI" : "BLE");
+    if (wifi) button_at(12, 61, 68, 30, radios.wifi_on ? "TURN OFF" : "TURN ON");
+    if (state == RADIO_CONNECTED || state == RADIO_CONNECTING)
+        button_at(wifi ? 88 : 12, 61, wifi ? 140 : 216, 30, "DISCONNECT");
+    else
+        button_at(wifi ? 88 : 12, 61, wifi ? 140 : 216, 30,
+                  state == RADIO_SCANNING ? "SCANNING..." : "SCAN");
+    short_text(12, 98, wifi ? radios.wifi_message : radios.ble_message, 36, C_MUTED);
+    if (state == RADIO_CONNECTED || state == RADIO_CONNECTING) {
+        card(12, 118, 216, 86);
+        draw_text(22, 130, state_name(state), 2, C_GREEN);
+        short_text(22, 155, wifi ? radios.wifi_name : radios.ble_name, 33, C_DARK);
+        if (wifi && state == RADIO_CONNECTED) short_text(22, 176, radios.ip, 32, C_MUTED);
+        else if (!wifi) draw_text(22, 176, "BLE LINK ONLY", 1, C_MUTED);
+        return;
+    }
+    if ((wifi && !radios.wifi_on) || state == RADIO_SCANNING || state == RADIO_STARTING) return;
+    int max_page = count ? (count-1)/3 : 0;
+    if (list_page > max_page) list_page = max_page;
+    for (int row = 0; row < 3; row++) {
+        int i = list_page*3 + row, y = 113 + row*40;
+        if (i >= count) break;
+        card(12, y, 216, 36);
+        short_text(20, y+6, items[i].name, 32, C_DARK);
+        char info[34];
+        snprintf(info, sizeof(info), "%d dBm / %s", items[i].rssi,
+                 !items[i].available ? "UNSUPPORTED" : wifi ?
+                 (items[i].secured ? "SECURED" : "OPEN") : "CONNECTABLE");
+        short_text(20, y+20, info, 32, items[i].available ? C_BLUE : C_MUTED);
+    }
+    if (count) {
+        button_at(12, 238, 65, 30, "PREV");
+        button_at(163, 238, 65, 30, "NEXT");
+        char label[32];
+        snprintf(label, sizeof(label), "%d/%d", list_page+1, max_page+1);
+        center_text(250, label, 1, C_MUTED);
+    }
+}
+
+/* QWERTY rows share geometry with the touch hitboxes. */
+static const char *keyboard_row(int row)
+{
+    static const char *lower[4] = {
+        "qwertyuiop", "asdfghjkl", "zxcvbnm", "0123456789"
+    };
+    static const char *upper[4] = {
+        "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM", "0123456789"
+    };
+    static const char *symbols[4] = {
+        "!@#$%^&*()", "-_+=[]{};", ":'\",.<>", "?/\\|`~"
+    };
+    if (row < 0 || row >= 4) return "";
+    return (keyboard_mode == 2 ? symbols :
+            keyboard_mode == 1 ? upper : lower)[row];
+}
+
+static int keyboard_row_x(int row)
+{
+    int count = (int)strlen(keyboard_row(row));
+    return (LCD_W - count * 22) / 2;
+}
+
+/* Returns 0 for touches outside keys, including the gaps. */
+static char keyboard_key_at(int x, int y)
+{
+    for (int row = 0; row < 4; row++) {
+        int top = 108 + row * 28;
+        if (y < top || y >= top + 24) continue;
+        const char *keys = keyboard_row(row);
+        int left = keyboard_row_x(row);
+        if (x < left) return 0;
+        int col = (x - left) / 22;
+        if (col < 0 || col >= (int)strlen(keys)) return 0;
+        if (x >= left + col * 22 + 21) return 0;
+        return keys[col];
+    }
+    return 0;
+}
+
+static void wipe_password(void)
+{
+    volatile char *p = password;
+    for (size_t i = 0; i < sizeof(password); i++) p[i] = 0;
+    password_len = 0;
+    show_password = false;
+    password_too_short = false;
+}
+
+static void draw_password(void)
+{
+    radio_header("PASSWORD");
+    if (password_too_short)
+        draw_text(12, 61, "NEED 8-63 CHARACTERS", 1, C_BLUE);
+    else if (selected_wifi >= 0 && selected_wifi < radios.wifi_count)
+        short_text(12, 61, radios.wifi_peers[selected_wifi].name, 36, C_DARK);
+
+    /* Only the last 28 characters fit on this 240-pixel display. */
+    char display[29];
+    size_t visible = password_len > 28 ? 28 : password_len;
+    if (show_password) {
+        memcpy(display, password + password_len - visible, visible);
+    } else {
+        memset(display, '*', visible);
+    }
+    display[visible] = 0;
+    card(12, 76, 216, 28);
+    short_text(18, 86, visible ? display : "Enter 8-63 characters", 28, C_DARK);
+    char count[8];
+    snprintf(count, sizeof(count), "%u", (unsigned)password_len);
+    draw_text(208, 86, count, 1, C_MUTED);
+
+    for (int row = 0; row < 4; row++) {
+        const char *keys = keyboard_row(row);
+        int left = keyboard_row_x(row);
+        int top = 108 + row * 28;
+        for (int col = 0; keys[col]; col++) {
+            char label[2] = { keys[col], 0 };
+            button_at(left + col * 22, top, 21, 24, label);
+        }
+    }
+
+    button_at(10, 222, 50, 22, keyboard_mode == 1 ? "LOWER" : "SHIFT");
+    button_at(64, 222, 50, 22, keyboard_mode == 2 ? "ABC" : "SYM");
+    button_at(118, 222, 50, 22, show_password ? "HIDE" : "SHOW");
+    button_at(172, 222, 58, 22, "DEL");
+    button_at(10, 248, 104, 26, "SPACE");
+    button_at(122, 248, 108, 26, "JOIN");
+}
+
+static void redraw(void)
+{
+    radio_snapshot(&radios);
+    if (current_page == PAGE_HOME) draw_home();
+    else if (current_page == PAGE_WIRELESS) draw_wireless();
+    else if (current_page == PAGE_WIFI) draw_radio_list(true);
+    else if (current_page == PAGE_BLE) draw_radio_list(false);
+    else if (current_page == PAGE_PASSWORD) draw_password();
+    else draw_page(current_page);
+    rendered_revision = radios.revision;
+    flush_screen();
+}
+
 static void handle_tap(int x, int y)
 {
-    ESP_LOGI(TAG, "Touch: x=%d y=%d page=%d", x, y, current_page);
-    if (current_page >= 0) {
-        if (x >= 12 && x < 78 && y >= 48 && y < 78) {
-            current_page = -1;
-            draw_home();
-            flush_screen();
+    // Do not log touch coordinates: keyboard touches could reveal passwords.
+    if (current_page == PAGE_PASSWORD) {
+        if (hit(x, y, 12, 12, 56, 30)) {
+            wipe_password();
+            current_page = PAGE_WIFI;
+        } else if (hit(x, y, 10, 222, 50, 22)) {
+            keyboard_mode = keyboard_mode == 1 ? 0 : 1;
+        } else if (hit(x, y, 64, 222, 50, 22)) {
+            keyboard_mode = keyboard_mode == 2 ? 0 : 2;
+        } else if (hit(x, y, 118, 222, 50, 22)) {
+            show_password = !show_password;
+        } else if (hit(x, y, 172, 222, 58, 22)) {
+            password_too_short = false;
+            if (password_len) password[--password_len] = 0;
+        } else if (hit(x, y, 10, 248, 104, 26)) {
+            password_too_short = false;
+            if (password_len < 63) {
+                password[password_len++] = ' ';
+                password[password_len] = 0;
+            }
+        } else if (hit(x, y, 122, 248, 108, 26)) {
+            if (password_len < 8) {
+                password_too_short = true;
+            } else {
+                radio_wifi_connect(selected_wifi, password);
+                wipe_password();
+                current_page = PAGE_WIFI;
+            }
+        } else {
+            char key = keyboard_key_at(x, y);
+            if (key && password_len < 63) {
+                password_too_short = false;
+                password[password_len++] = key;
+                password[password_len] = 0;
+            }
         }
+        redraw();
+        return;
+    }
+    if (current_page == PAGE_WIFI || current_page == PAGE_BLE) {
+        bool wifi = current_page == PAGE_WIFI;
+        radio_state_t s = wifi ? radios.wifi : radios.ble;
+        int count = wifi ? radios.wifi_count : radios.ble_count;
+        const radio_peer_t *items = wifi ? radios.wifi_peers : radios.ble_peers;
+        if (hit(x,y,12,12,56,30)) current_page = PAGE_WIRELESS;
+        else if (wifi && hit(x,y,12,61,68,30)) radio_wifi_toggle();
+        else if (hit(x,y,wifi ? 88 : 12,61,wifi ? 140 : 216,30)) {
+            if (s == RADIO_CONNECTED || s == RADIO_CONNECTING) {
+                if (wifi) radio_wifi_disconnect(); else radio_ble_disconnect();
+            } else {
+                list_page = 0;
+                if (wifi) radio_wifi_scan(); else radio_ble_scan();
+            }
+        } else if (s == RADIO_IDLE || s == RADIO_ERROR) {
+            if (hit(x,y,12,238,65,30) && list_page > 0) list_page--;
+            else if (hit(x,y,163,238,65,30) && (list_page+1)*3 < count) list_page++;
+            else if (hit(x,y,12,113,216,120)) {
+                int i = list_page*3 + (y-113)/40;
+                if (i < count && items[i].available) {
+                    if (!wifi) radio_ble_connect(i);
+                    else if (!items[i].secured) radio_wifi_connect(i, "");
+                    else {
+                        selected_wifi = i; keyboard_mode = 0; wipe_password();
+                        current_page = PAGE_PASSWORD;
+                    }
+                }
+            }
+        }
+        redraw(); return;
+    }
+    if (current_page == PAGE_WIRELESS) {
+        if (hit(x,y,12,12,56,30)) current_page = PAGE_HOME;
+        else if (hit(x,y,12,67,216,77)) { current_page = PAGE_WIFI; list_page = 0; }
+        else if (hit(x,y,12,155,216,77)) { current_page = PAGE_BLE; list_page = 0; }
+        redraw(); return;
+    }
+    if (current_page >= 0) {
+        if (hit(x,y,12,48,66,30)) { current_page = PAGE_HOME; redraw(); }
         return;
     }
     if (x < 12 || x >= 228 || y < 91 || y >= 250) return;
@@ -237,13 +558,23 @@ static void handle_tap(int x, int y)
     int row = y < 140 ? 0 : (y >= 146 && y < 195 ? 1 :
                            (y >= 201 && y < 250 ? 2 : -1));
     if (col < 0 || row < 0) return;
-    current_page = row * 2 + col;
-    draw_page(current_page);
-    flush_screen();
+    current_page = row*2 + col;
+    redraw();
+}
+
+static bool lcd_transfer_done(esp_lcd_panel_io_handle_t io,
+                              esp_lcd_panel_io_event_data_t *event, void *ctx)
+{
+    (void)io; (void)event;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR((SemaphoreHandle_t)ctx, &woken);
+    return woken == pdTRUE;
 }
 
 static void lcd_init(void)
 {
+    lcd_done = xSemaphoreCreateBinary();
+    configASSERT(lcd_done);
     gpio_config_t bl = {
         .pin_bit_mask = 1ULL << LCD_BL,
         .mode = GPIO_MODE_OUTPUT
@@ -267,6 +598,9 @@ static void lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(
         (esp_lcd_spi_bus_handle_t)SPI2_HOST, &io_cfg, &io));
 
+    esp_lcd_panel_io_callbacks_t callbacks = { .on_color_trans_done = lcd_transfer_done };
+    ESP_ERROR_CHECK(esp_lcd_panel_io_register_event_callbacks(io, &callbacks, lcd_done));
+
     esp_lcd_panel_dev_config_t cfg = {
         .reset_gpio_num = LCD_RST,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
@@ -282,8 +616,10 @@ static void lcd_init(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.3");
+    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.4");
     lcd_init();
+    radio_init();
+    radio_snapshot(&radios);
     frame = heap_caps_malloc(LCD_W * LCD_H * sizeof(uint16_t),
                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     strip = heap_caps_malloc(LCD_W * STRIP_H * sizeof(uint16_t),
@@ -292,8 +628,7 @@ void app_main(void)
         ESP_LOGE(TAG, "Framebuffer allocation failed");
         return;
     }
-    draw_home();
-    flush_screen();
+    redraw();
     ESP_ERROR_CHECK(gpio_set_level(LCD_BL, 1));
     ESP_LOGI(TAG, "Home displayed; initializing CST816T touch");
     esp_err_t touch_err = touch_init();
@@ -309,6 +644,9 @@ void app_main(void)
         bool pressed = touch_read(&x, &y);
         if (pressed && !was_pressed) handle_tap(x, y);
         was_pressed = pressed;
+        radio_tick();
+        radio_snapshot(&radios);
+        if (radios.revision != rendered_revision && current_page != PAGE_PASSWORD) redraw();
         vTaskDelay(pdMS_TO_TICKS(35));
     }
 }
