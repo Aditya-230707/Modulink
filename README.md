@@ -1,46 +1,55 @@
 # Modulink
 
-Intelligent modular embedded handheld powered by the Waveshare ESP32-S3-Touch-LCD-1.69.
+An open-source modular embedded handheld powered by the Waveshare ESP32-S3-Touch-LCD-1.69 (240 × 280). C firmware, ESP-IDF 5.5.x, MIT license.
 
-## Status
+## Release history
 
-- **v0.1 (main):** custom ESP-IDF ST7789 display driver and static status screen.
-- **v0.2 preview (feature branch):** **white theme preserved**, with a 240 x 280 home screen and six app tiles (Camera, Audio, Modules, Sensors, Wireless, Settings).
-- **Not implemented yet:** touch interaction, LVGL, actual camera/audio drivers, automatic module identification, battery percentage. The tiles in v0.2 are visual placeholders, not clickable.
+- **v0.1:** ST7789 display and static status screen.
+- **v0.2:** white-theme six-tile home launcher.
+- **v0.3:** touchscreen tile navigation and Back using the CST816T.
+- **v0.4 (candidate):** refreshed white cards, asynchronous Wi-Fi and BLE menus, actual connection state and DMA completion synchronization.
 
-## Build and flash
+### v0.4 wireless menu
 
-Requires ESP-IDF v5.5.x, an ESP32-S3 target, and the correct USB serial port.
+- **Wi-Fi:** enable/disable the station radio, scan 2.4 GHz networks, browse up to 12 results (RSSI and security), join open or personal WPA2/WPA3 networks, enter a masked 8–63 character password on a touch keyboard, show DHCP IP address and disconnect.
+- **Bluetooth Low Energy:** scan up to 12 advertising peripherals, browse name and RSSI, select a connectable peripheral, establish a BLE link, cancel or disconnect. This is link-level connectivity, not pairing/bonding, GATT service control, Bluetooth Classic, audio, or HID yet.
+- The existing camera, audio, sensors and modules pages remain placeholders. The launcher uses the existing lightweight framebuffer renderer; LVGL, brightness control, battery measurement and real-time clock are future improvements.
+- Radio activity is initiated through the menus. Connect only to networks and peripherals you own or have authorization to use. No jamming or disruption functions.
+- Wi-Fi credentials are session-only (RAM storage, masked keyboard, no password or keyboard touch logs). Power-cycle to clear the session; no secrets belong in this repository.
+- BLE and Wi-Fi share the chip's 2.4 GHz radio. Simultaneous performance needs real hardware testing.
+
+## Build and flash on Windows
+
+Use ESP-IDF **5.5.6** and open the repository's `firmware/` folder in VS Code. Open **ESP-IDF: Open ESP-IDF Terminal** (or activate the installed ESP-IDF PowerShell profile).
 
 ```powershell
-cd firmware
-idf.py set-target esp32s3
+idf.py fullclean
 idf.py build
 idf.py -p COM7 flash monitor
 ```
 
-Change COM7 to the port assigned by Windows. If the existing project is already configured for ESP32-S3, `set-target` is unnecessary. The display pins and panel offset in `main.c` are retained from v0.1.
+Replace COM7 if your board uses a different port; Ctrl+] exits the monitor. The checked-in sdkconfig targets ESP32-S3 with 16 MB flash and octal PSRAM. If configuring from scratch, use `idf.py set-target esp32s3` before building; `sdkconfig.defaults` contains the board/radio settings.
 
-## Planned startup flow
+v0.4 updates the partition table to a 4 MiB factory app partition so the radio stacks fit. Existing NVS, PHY, and factory start offsets are retained. Use the full flash command, not app-only flashing, when upgrading. No erase-flash is required.
 
-Boot -> display initialization -> splash/home -> app launcher -> module availability checks -> Camera / Audio / Sensors / Wireless / Settings.
+## v0.4 hardware acceptance checklist
 
-Until touch support is integrated, v0.2 shows a **static white-theme home screen**.
+- [ ] ESP-IDF 5.5.6 build succeeds; app fits the factory partition.
+- [ ] Flash; white home screen, all tiles and Back work.
+- [ ] Open Wireless → Wi-Fi; turn it on and scan; check results against your own 2.4 GHz network.
+- [ ] Try a wrong password; verify failure is shown and retry works.
+- [ ] Join your network with a correct password; verify connected state and IP address; disconnect and turn Wi-Fi off.
+- [ ] Open Wireless → BLE; scan a known, connectable BLE peripheral in advertising mode; select it and verify its link state; disconnect.
+- [ ] Navigate Back/Home during a scan; verify UI still responds.
+- [ ] Repeat both scans; verify no crashes, resets, or credential logging.
+- [ ] Power-cycle and verify the device does not auto-connect or retain a password.
 
-## Next milestone
+The firmware has not been built or flashed in the contributor environment. Do not merge until the checklist is confirmed on the actual hardware.
 
-Integrate the CST816T touch controller and LVGL using the official Waveshare board example, preserving the white palette. Then implement Home -> Settings -> Back navigation on the real touchscreen.
+## Hardware
 
-## Hardware safety
-
-The camera and audio cartridges are removable only when power is off. Their power rails, connector polarity and total current budget must be verified before assembly.
+The display and CST816T touch GPIOs remain identical to v0.3. Cameras and audio modules are removable only when power is off; verify rail voltage, polarity and current before connecting.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-## Modulink v0.3 — touchscreen navigation (experimental)
-
-The `feature/modulink-touch-ui-v03` branch adds polling of the CST816T touchscreen over I²C (GPIO11 SDA, GPIO10 SCL, address `0x15`). Tapping a home tile opens a page; tapping **BACK** returns Home. Settings shows device/version information; the other apps are placeholders. This retains the custom framebuffer and white theme rather than adding LVGL yet.
-
-**Not yet hardware tested:** Build and flash this feature branch before merging. Check the ESP-IDF monitor for `CST816T detected` and `Touch: x=... y=...` messages. Touch orientation and register behavior may need adjustment for the particular board revision. If touch initialization fails, the home screen remains displayed and an error is logged. The code uses ESP-IDF's legacy I²C driver as a small first step.
