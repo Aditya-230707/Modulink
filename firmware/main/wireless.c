@@ -20,7 +20,9 @@ static SemaphoreHandle_t lock;
 static bool nvs_ok, wifi_initialized, wifi_setup_attempted, ble_initialized, ble_ready;
 static uint8_t own_addr;
 static uint16_t ble_handle = BLE_HS_CONN_HANDLE_NONE;
-static int64_t wifi_deadline;
+static int64_t wifi_deadline, wifi_retry_at;
+static unsigned wifi_retries;
+#define WIFI_MAX_JOIN_RETRIES 2
 static wifi_ap_record_t aps[RADIO_MAX_RESULTS];
 static ble_addr_t peers[RADIO_MAX_RESULTS];
 
@@ -45,7 +47,10 @@ void radio_init(void)
     lock = xSemaphoreCreateMutex();
     configASSERT(lock);
     // Never erase an existing user's NVS automatically.
-    nvs_ok = nvs_flash_init() == ESP_OK;
+    esp_err_t rc = nvs_flash_init();
+    nvs_ok = rc == ESP_OK;
+    if (!nvs_ok)
+        ESP_LOGE("MODULINK_WIFI", "NVS init failed: %s", esp_err_to_name(rc));
     wifi_state(RADIO_OFF, "Wifi off");
     ble_state(RADIO_OFF, "BLE idle");
 }
@@ -62,10 +67,14 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
         uint16_t count = RADIO_MAX_RESULTS;
-        // Driver scan memory is released by get_ap_records (or clear on failure).
+        // Drain the driver's scan results even if the scan was cancelled.
+        const wifi_event_sta_scan_done_t *event = data;
+        enter();
         esp_err_t rc = esp_wifi_scan_get_ap_records(&count, aps);
         if (rc != ESP_OK) esp_wifi_clear_ap_list();
-        enter();
+        if (event && event->status != 0) rc = ESP_FAIL;
+        ESP_LOGI("MODULINK_WIFI", "Active scan: %s, results=%u",
+                 esp_err_to_name(rc), rc == ESP_OK ? (unsigned)count : 0);
         if (status.wifi_on && status.wifi == RADIO_SCANNING) {
             status.wifi_count = rc == ESP_OK ? count : 0;
             for (int i = 0; i < status.wifi_count; i++) {
@@ -89,13 +98,16 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         enter();
         if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED &&
             status.wifi_on && status.wifi == RADIO_CONNECTING) {
+            wifi_retry_at = 0;
             ESP_LOGI("MODULINK_WIFI", "Wi-Fi link established; waiting for DHCP");
             wifi_state(RADIO_CONNECTING, "Getting IP address...");
         } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP &&
             status.wifi_on && status.wifi == RADIO_CONNECTING) {
             const ip_event_got_ip_t *e = data;
             snprintf(status.ip, sizeof(status.ip), IPSTR, IP2STR(&e->ip_info.ip));
+            wifi_retry_at = 0;
             wifi_state(RADIO_CONNECTED, "Connected");
+            ESP_LOGI("MODULINK_WIFI", "DHCP acquired IP address");
         } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED &&
                    status.wifi_on &&
                    (status.wifi == RADIO_CONNECTING || status.wifi == RADIO_CONNECTED)) {
@@ -105,7 +117,24 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             snprintf(message, sizeof(message), "Disconnected (reason %u)", reason);
             ESP_LOGW("MODULINK_WIFI", "Station disconnected, reason %u", reason);
             status.ip[0] = 0;
-            wifi_state(RADIO_ERROR, message);
+            // Retry only transient discovery/authentication timeouts during
+            // a user-initiated join. Do not retry rejected credentials.
+            int64_t now = esp_timer_get_time();
+            if (status.wifi == RADIO_CONNECTING &&
+                (reason == WIFI_REASON_NO_AP_FOUND || reason == WIFI_REASON_AUTH_EXPIRE) &&
+                (wifi_retry_at != 0 || wifi_retries < WIFI_MAX_JOIN_RETRIES) &&
+                now + 1000000LL < wifi_deadline) {
+                if (wifi_retry_at == 0) {
+                    wifi_retries++;
+                    wifi_retry_at = now + 1000000LL;
+                }
+                snprintf(message, sizeof(message), "Retrying Wi-Fi (%u/%u)", wifi_retries,
+                         (unsigned)WIFI_MAX_JOIN_RETRIES);
+                wifi_state(RADIO_CONNECTING, message);
+            } else {
+                wifi_retry_at = 0;
+                wifi_state(RADIO_ERROR, message);
+            }
         }
         leave();
     }
@@ -145,6 +174,7 @@ void radio_wifi_toggle(void)
     if (on) {
         enter();
         status.wifi_on = false;
+        wifi_retry_at = 0;
         status.wifi_count = 0;
         status.ip[0] = status.wifi_name[0] = 0;
         wifi_state(RADIO_OFF, "Wifi off");
@@ -157,6 +187,8 @@ void radio_wifi_toggle(void)
     }
     esp_err_t rc = wifi_setup();
     if (rc == ESP_OK) rc = esp_wifi_start();
+    if (rc != ESP_OK)
+        ESP_LOGE("MODULINK_WIFI", "Wi-Fi start failed: %s", esp_err_to_name(rc));
     enter();
     status.wifi_on = rc == ESP_OK;
     wifi_state(rc == ESP_OK ? RADIO_IDLE : RADIO_ERROR,
@@ -174,9 +206,11 @@ void radio_wifi_scan(void)
     status.wifi_count = 0;
     wifi_state(RADIO_SCANNING, "Scanning...");
     leave();
-    // Passive scan: ordinary network discovery, no disruptive frames.
-    wifi_scan_config_t scan = { .scan_type = WIFI_SCAN_TYPE_PASSIVE };
-    if (esp_wifi_scan_start(&scan, false) != ESP_OK) {
+    // Active discovery uses ordinary Wi-Fi probe requests.
+    wifi_scan_config_t scan = { .scan_type = WIFI_SCAN_TYPE_ACTIVE };
+    esp_err_t rc = esp_wifi_scan_start(&scan, false);
+    if (rc != ESP_OK) {
+        ESP_LOGW("MODULINK_WIFI", "Scan start failed: %s", esp_err_to_name(rc));
         enter(); wifi_state(RADIO_ERROR, "Scan failed"); leave();
     }
 }
@@ -189,8 +223,16 @@ void radio_wifi_connect(int index, const char *password)
         wifi_state(RADIO_ERROR, "Rescan and select Wi-Fi");
         leave(); return;
     }
+    // Serialize new BLE discovery/connection attempts with Wi-Fi joining.
+    // A scan normally lasts five seconds; let it finish rather than cancelling
+    // a host operation from another task.
+    if (status.ble == RADIO_SCANNING || status.ble == RADIO_STARTING ||
+        status.ble == RADIO_CONNECTING) {
+        wifi_state(RADIO_ERROR, "BLE busy; retry Wi-Fi");
+        leave(); return;
+    }
     wifi_config_t cfg = {0};
-    size_t len = strlen(password);
+    size_t len = password ? strlen(password) : 0;
     bool secured = status.wifi_peers[index].secured;
     if (secured && (len < 8 || len > 63)) {
         wifi_state(RADIO_ERROR, "Password needs 8-63 chars");
@@ -205,9 +247,9 @@ void radio_wifi_connect(int index, const char *password)
     cfg.sta.pmf_cfg.capable = true;
     cfg.sta.pmf_cfg.required = aps[index].authmode == WIFI_AUTH_WPA3_PSK;
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    // Start on the discovered channel but allow a fresh SSID scan for secured
-    // hotspots. A hotspot can change its BSSID between discovery and joining.
-    cfg.sta.channel = aps[index].primary;
+    // Scan all channels afresh for secured hotspots. Preserve the selected
+    // BSSID for open networks so a same-name AP is not silently substituted.
+    cfg.sta.channel = 0;
     cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     cfg.sta.failure_retry_cnt = 2;
@@ -220,6 +262,8 @@ void radio_wifi_connect(int index, const char *password)
     snprintf(status.wifi_name, sizeof(status.wifi_name), "%s", status.wifi_peers[index].name);
     status.ip[0] = 0;
     wifi_deadline = esp_timer_get_time() + 40000000LL;
+    wifi_retries = 0;
+    wifi_retry_at = 0;
     wifi_state(RADIO_CONNECTING, "Connecting...");
     leave();
     // Diagnostic baseline: keep the radio awake while testing association.
@@ -245,6 +289,7 @@ void radio_wifi_disconnect(void)
         leave(); return;
     }
     status.ip[0] = status.wifi_name[0] = 0;
+    wifi_retry_at = 0;
     wifi_state(RADIO_IDLE, "Disconnected");
     leave();
     esp_wifi_disconnect();
@@ -253,10 +298,32 @@ void radio_wifi_disconnect(void)
 void radio_tick(void)
 {
     enter();
-    bool timeout = status.wifi == RADIO_CONNECTING && esp_timer_get_time() >= wifi_deadline;
-    if (timeout) wifi_state(RADIO_ERROR, "Connection timed out");
+    int64_t now = esp_timer_get_time();
+    bool timeout = status.wifi == RADIO_CONNECTING && now >= wifi_deadline;
+    bool retry = status.wifi == RADIO_CONNECTING && !timeout &&
+                 wifi_retry_at != 0 && now >= wifi_retry_at;
+    unsigned attempt = wifi_retries;
+    if (timeout) {
+        wifi_retry_at = 0;
+        wifi_state(RADIO_ERROR, "Connection timed out");
+    } else if (retry) {
+        wifi_retry_at = 0;
+        wifi_state(RADIO_CONNECTING, "Connecting...");
+    }
     leave();
     if (timeout) esp_wifi_disconnect();
+    else if (retry) {
+        ESP_LOGI("MODULINK_WIFI", "Fresh connection attempt %u/%u",
+                 attempt, (unsigned)WIFI_MAX_JOIN_RETRIES);
+        esp_err_t rc = esp_wifi_connect();
+        if (rc != ESP_OK) {
+            ESP_LOGW("MODULINK_WIFI", "Retry start failed: %s", esp_err_to_name(rc));
+            enter();
+            wifi_retry_at = 0;
+            wifi_state(RADIO_ERROR, "Connect failed");
+            leave();
+        }
+    }
 }
 
 static int ble_event(struct ble_gap_event *event, void *arg)
@@ -354,10 +421,16 @@ void radio_ble_scan(void)
     enter();
     if (status.ble == RADIO_SCANNING || status.ble == RADIO_STARTING ||
         status.ble == RADIO_CONNECTING || status.ble == RADIO_CONNECTED) { leave(); return; }
-    bool initialized = ble_initialized, ready = ble_ready;
-    leave();
+    if (status.wifi == RADIO_CONNECTING) {
+        ble_state(RADIO_ERROR, "Wi-Fi joining; retry BLE");
+        leave(); return;
+    }
+    bool initialized = ble_initialized;
+    // Reserve the BLE state before unlocking so Wi-Fi cannot start during
+    // the small gap before the host starts discovery.
     if (!initialized) {
-        enter(); ble_state(RADIO_STARTING, "Starting BLE..."); leave();
+        ble_state(RADIO_STARTING, "Starting BLE...");
+        leave();
         if (!nvs_ok || nimble_port_init() != ESP_OK) {
             enter(); ble_state(RADIO_ERROR, "BLE init failed"); leave(); return;
         }
@@ -367,8 +440,7 @@ void radio_ble_scan(void)
         nimble_port_freertos_init(ble_host);
         return; // The host sync callback starts discovery.
     }
-    if (!ready) return;
-    enter();
+    if (!ble_ready) { leave(); return; }
     status.ble_count = 0;
     ble_state(RADIO_SCANNING, "Scanning for BLE...");
     leave();
@@ -381,6 +453,11 @@ void radio_ble_scan(void)
 void radio_ble_connect(int index)
 {
     enter();
+    if (status.wifi == RADIO_CONNECTING) {
+        if (status.ble == RADIO_IDLE || status.ble == RADIO_ERROR)
+            ble_state(RADIO_ERROR, "Wi-Fi joining; retry BLE");
+        leave(); return;
+    }
     if (!ble_ready || (status.ble != RADIO_IDLE && status.ble != RADIO_ERROR) ||
         index < 0 || index >= status.ble_count || !status.ble_peers[index].available) {
         leave(); return;
