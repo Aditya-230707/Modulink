@@ -94,8 +94,13 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED &&
                    status.wifi_on &&
                    (status.wifi == RADIO_CONNECTING || status.wifi == RADIO_CONNECTED)) {
+            const wifi_event_sta_disconnected_t *event = data;
+            char message[40];
+            unsigned reason = event ? (unsigned)event->reason : 0;
+            snprintf(message, sizeof(message), "Disconnected (reason %u)", reason);
+            ESP_LOGW("MODULINK_WIFI", "Station disconnected, reason %u", reason);
             status.ip[0] = 0;
-            wifi_state(RADIO_ERROR, "Link lost / check password");
+            wifi_state(RADIO_ERROR, message);
         }
         leave();
     }
@@ -176,6 +181,7 @@ void radio_wifi_connect(int index, const char *password)
     enter();
     if (!status.wifi_on || (status.wifi != RADIO_IDLE && status.wifi != RADIO_ERROR) ||
         index < 0 || index >= status.wifi_count || !status.wifi_peers[index].available) {
+        wifi_state(RADIO_ERROR, "Rescan and select Wi-Fi");
         leave(); return;
     }
     wifi_config_t cfg = {0};
