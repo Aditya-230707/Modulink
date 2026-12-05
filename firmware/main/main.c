@@ -49,6 +49,7 @@ static radio_snapshot_t radios;
 static unsigned rendered_revision;
 static int list_page, selected_wifi = -1, keyboard_mode;
 static bool show_password; /* Hidden by default; user can toggle visibility. */
+static bool password_too_short;
 static char password[64];
 static size_t password_len;
 enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8 };
@@ -413,12 +414,15 @@ static void wipe_password(void)
     for (size_t i = 0; i < sizeof(password); i++) p[i] = 0;
     password_len = 0;
     show_password = false;
+    password_too_short = false;
 }
 
 static void draw_password(void)
 {
     radio_header("PASSWORD");
-    if (selected_wifi >= 0 && selected_wifi < radios.wifi_count)
+    if (password_too_short)
+        draw_text(12, 61, "NEED 8-63 CHARACTERS", 1, C_BLUE);
+    else if (selected_wifi >= 0 && selected_wifi < radios.wifi_count)
         short_text(12, 61, radios.wifi_peers[selected_wifi].name, 36, C_DARK);
 
     /* Only the last 28 characters fit on this 240-pixel display. */
@@ -481,14 +485,18 @@ static void handle_tap(int x, int y)
         } else if (hit(x, y, 118, 222, 50, 22)) {
             show_password = !show_password;
         } else if (hit(x, y, 172, 222, 58, 22)) {
+            password_too_short = false;
             if (password_len) password[--password_len] = 0;
         } else if (hit(x, y, 10, 248, 104, 26)) {
+            password_too_short = false;
             if (password_len < 63) {
                 password[password_len++] = ' ';
                 password[password_len] = 0;
             }
         } else if (hit(x, y, 122, 248, 108, 26)) {
-            if (password_len >= 8) {
+            if (password_len < 8) {
+                password_too_short = true;
+            } else {
                 radio_wifi_connect(selected_wifi, password);
                 wipe_password();
                 current_page = PAGE_WIFI;
@@ -496,6 +504,7 @@ static void handle_tap(int x, int y)
         } else {
             char key = keyboard_key_at(x, y);
             if (key && password_len < 63) {
+                password_too_short = false;
                 password[password_len++] = key;
                 password[password_len] = 0;
             }
