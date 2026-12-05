@@ -6,6 +6,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "wireless.h"
+#include "modules.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -16,7 +17,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 
-/* Modulink v0.4: white touch launcher and live radio controls. */
+/* Modulink v0.5: white touch launcher, module manager and live radio controls. */
 #define LCD_W 240
 #define LCD_H 280
 #define LCD_MOSI 7
@@ -46,7 +47,8 @@ static uint16_t *frame;
 static uint16_t *strip;
 static SemaphoreHandle_t lcd_done;
 static radio_snapshot_t radios;
-static unsigned rendered_revision;
+static unsigned rendered_revision, rendered_module_revision;
+static module_snapshot_t module;
 static int list_page, selected_wifi = -1, keyboard_mode;
 static bool show_password; /* Hidden by default; user can toggle visibility. */
 static bool password_too_short;
@@ -176,7 +178,7 @@ static void draw_home(void)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.4", 1, C_MUTED);
+    draw_text(169, 17, "V0.5", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
 
     draw_text(13, 49, "HOME", 2, C_DARK);
@@ -213,7 +215,7 @@ static void draw_page(int page)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.4", 1, C_MUTED);
+    draw_text(169, 17, "V0.5", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
     card(12, 48, 66, 30);
     draw_text(23, 59, "BACK", 1, C_BLUE);
@@ -222,7 +224,7 @@ static void draw_page(int page)
     if (page == 5) {
         draw_text(12, 142, "DEVICE SETTINGS", 1, C_MUTED);
         card(12, 164, 216, 49);
-        draw_text(22, 174, "MODULINK V0.4", 1, C_DARK);
+        draw_text(22, 174, "MODULINK V0.5", 1, C_DARK);
         draw_text(22, 193, "ESP32 S3", 1, C_MUTED);
     } else {
         draw_text(12, 145, "COMING SOON", 1, C_MUTED);
@@ -458,16 +460,45 @@ static void draw_password(void)
     button_at(122, 248, 108, 26, "JOIN");
 }
 
+static void draw_modules(void)
+{
+    radio_header("MODULES");
+    card(12, 66, 216, 99);
+    draw_text(22, 77, "EXPANSION BUS", 1, C_MUTED);
+    draw_text(22, 94, module.expander_ready ? "MCP23017 READY" : "NOT DETECTED", 2,
+              module.expander_ready ? C_GREEN : C_MUTED);
+    draw_text(22, 122, "I2C 0x20 / 3.3V", 1, C_MUTED);
+    short_text(22, 142, !module.expander_ready ? "Check expansion wiring" :
+               !module.stable ? "Reading module ID..." : modules_name(module.id),
+               32, module.stable ? C_BLUE : C_MUTED);
+    if (module.expander_ready && module.stable) {
+        if (module.id == MODULE_LED) {
+            button_at(12, 184, 216, 47, module.led_on ? "LED ON - TAP TO TURN OFF" : "LED OFF - TAP TO TURN ON");
+        } else if (module.id == MODULE_BUTTON) {
+            card(12, 184, 216, 47);
+            center_text(201, module.button_pressed ? "PRESSED" : "RELEASED", 2, C_GREEN);
+        } else {
+            center_text(192, module.id == MODULE_NONE ? "NO MODULE ATTACHED" :
+                        module.id == MODULE_UNKNOWN ? "UNRECOGNIZED ID" :
+                        "ID OK - DRIVER PENDING", 1, C_MUTED);
+        }
+    }
+    center_text(253, "POWER OFF TO SWAP", 1, C_MUTED);
+}
+
 static void redraw(void)
 {
     radio_snapshot(&radios);
+    module = modules_snapshot();
     if (current_page == PAGE_HOME) draw_home();
+    else if (current_page == 2) draw_modules();
     else if (current_page == PAGE_WIRELESS) draw_wireless();
     else if (current_page == PAGE_WIFI) draw_radio_list(true);
     else if (current_page == PAGE_BLE) draw_radio_list(false);
     else if (current_page == PAGE_PASSWORD) draw_password();
     else draw_page(current_page);
     rendered_revision = radios.revision;
+    rendered_module_revision = module.revision;
     flush_screen();
 }
 
@@ -543,6 +574,11 @@ static void handle_tap(int x, int y)
         }
         redraw(); return;
     }
+    if (current_page == 2) {
+        if (hit(x,y,12,12,56,30)) current_page = PAGE_HOME;
+        else if (hit(x,y,12,184,216,47)) modules_toggle_led();
+        redraw(); return;
+    }
     if (current_page == PAGE_WIRELESS) {
         if (hit(x,y,12,12,56,30)) current_page = PAGE_HOME;
         else if (hit(x,y,12,67,216,77)) { current_page = PAGE_WIFI; list_page = 0; }
@@ -616,7 +652,7 @@ static void lcd_init(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.4");
+    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.5");
     lcd_init();
     radio_init();
     radio_snapshot(&radios);
@@ -645,8 +681,12 @@ void app_main(void)
         if (pressed && !was_pressed) handle_tap(x, y);
         was_pressed = pressed;
         radio_tick();
+        modules_poll();
         radio_snapshot(&radios);
-        if (radios.revision != rendered_revision && current_page != PAGE_PASSWORD) redraw();
+        module = modules_snapshot();
+        if (current_page != PAGE_PASSWORD &&
+            (radios.revision != rendered_revision ||
+             (current_page == 2 && module.revision != rendered_module_revision))) redraw();
         vTaskDelay(pdMS_TO_TICKS(35));
     }
 }
