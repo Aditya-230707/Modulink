@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_event.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_timer.h"
@@ -86,7 +87,11 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         leave();
     } else {
         enter();
-        if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP &&
+        if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED &&
+            status.wifi_on && status.wifi == RADIO_CONNECTING) {
+            ESP_LOGI("MODULINK_WIFI", "Wi-Fi link established; waiting for DHCP");
+            wifi_state(RADIO_CONNECTING, "Getting IP address...");
+        } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP &&
             status.wifi_on && status.wifi == RADIO_CONNECTING) {
             const ip_event_got_ip_t *e = data;
             snprintf(status.ip, sizeof(status.ip), IPSTR, IP2STR(&e->ip_info.ip));
@@ -193,21 +198,42 @@ void radio_wifi_connect(int index, const char *password)
     }
     memcpy(cfg.sta.ssid, aps[index].ssid, sizeof(cfg.sta.ssid));
     if (secured) memcpy(cfg.sta.password, password, len);
-    cfg.sta.threshold.authmode = secured ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    // Match the chosen security level; never fall back to an open network
+    // when the user selected a secured one.
+    cfg.sta.threshold.authmode = aps[index].authmode == WIFI_AUTH_WPA3_PSK
+        ? WIFI_AUTH_WPA3_PSK : (secured ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN);
     cfg.sta.pmf_cfg.capable = true;
-    cfg.sta.bssid_set = true;
-    memcpy(cfg.sta.bssid, aps[index].bssid, sizeof(cfg.sta.bssid));
+    cfg.sta.pmf_cfg.required = aps[index].authmode == WIFI_AUTH_WPA3_PSK;
+    cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    // Start on the discovered channel but allow a fresh SSID scan for secured
+    // hotspots. A hotspot can change its BSSID between discovery and joining.
+    cfg.sta.channel = aps[index].primary;
+    cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    cfg.sta.failure_retry_cnt = 2;
+    cfg.sta.bssid_set = !secured;
+    if (cfg.sta.bssid_set)
+        memcpy(cfg.sta.bssid, aps[index].bssid, sizeof(cfg.sta.bssid));
+    ESP_LOGI("MODULINK_WIFI", "Join: channel=%u authmode=%d RSSI=%d",
+             (unsigned)aps[index].primary, (int)aps[index].authmode,
+             (int)aps[index].rssi);
     snprintf(status.wifi_name, sizeof(status.wifi_name), "%s", status.wifi_peers[index].name);
     status.ip[0] = 0;
-    wifi_deadline = esp_timer_get_time() + 25000000LL;
+    wifi_deadline = esp_timer_get_time() + 40000000LL;
     wifi_state(RADIO_CONNECTING, "Connecting...");
     leave();
+    // Diagnostic baseline: keep the radio awake while testing association.
+    // This increases power consumption; revisit after hotspot testing.
+    esp_err_t ps_rc = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (ps_rc != ESP_OK)
+        ESP_LOGW("MODULINK_WIFI", "Power-save setting failed: %s", esp_err_to_name(ps_rc));
     esp_err_t rc = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     // Wipe our temporary copy even if configuration fails.
     volatile unsigned char *p = (volatile unsigned char *)&cfg;
     for (size_t i = 0; i < sizeof(cfg); i++) p[i] = 0;
     if (rc == ESP_OK) rc = esp_wifi_connect();
     if (rc != ESP_OK) {
+        ESP_LOGW("MODULINK_WIFI", "Join start failed: %s", esp_err_to_name(rc));
         enter(); wifi_state(RADIO_ERROR, "Connect failed"); leave();
     }
 }
