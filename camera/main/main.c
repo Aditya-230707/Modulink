@@ -1,5 +1,8 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include "driver/uart.h"
+#include "driver/gpio.h"
 #include "mbedtls/base64.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -135,17 +138,72 @@ static void capture_test(void)
     }
 }
 
+/* Dedicated companion UART; UART0 remains the USB programmer/diagnostic console.
+   GPIO13/14 are SD-card signals on this board: do not use an SD card. */
+static void companion_link(bool sensor_ready)
+{
+    const uart_config_t cfg = {
+        .baud_rate = 115200,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    esp_err_t err = uart_param_config(UART_NUM_1, &cfg);
+    if (err == ESP_OK) err = uart_set_pin(UART_NUM_1, 13, 14,
+                                          UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (err == ESP_OK) err = gpio_pullup_en(GPIO_NUM_14);
+    if (err == ESP_OK) err = uart_driver_install(UART_NUM_1, 512, 0, 0, NULL, 0);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Companion UART setup failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    ESP_LOGI(TAG, "Companion UART listening: TX=13 RX=14, 115200 8N1");
+    const char *reply = sensor_ready ? "CAMERA_READY\n" : "CAMERA_ERROR\n";
+    char line[32];
+    size_t used = 0;
+    bool overflow = false;
+    uint8_t bytes[32];
+    bool reported = false;
+    for (;;) {
+        int n = uart_read_bytes(UART_NUM_1, bytes, sizeof(bytes), pdMS_TO_TICKS(100));
+        for (int i = 0; i < n; ++i) {
+            if (bytes[i] == '\r') continue;
+            if (bytes[i] == '\n') {
+                if (!overflow && used == sizeof("MODULINK_HELLO") - 1 &&
+                    memcmp(line, "MODULINK_HELLO", used) == 0) {
+                    uart_write_bytes(UART_NUM_1, reply, strlen(reply));
+                    if (!reported) {
+                        ESP_LOGI(TAG, "MODULINK handshake: %s", sensor_ready ? "READY" : "SENSOR ERROR");
+                        reported = true;
+                    }
+                }
+                used = 0;
+                overflow = false;
+            } else if (used < sizeof(line)) {
+                line[used++] = (char)bytes[i];
+            } else {
+                overflow = true;
+            }
+        }
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "MODULINK RHYX M21-45 camera companion starting");
 
     if (camera_start() != ESP_OK) {
         ESP_LOGE(TAG, "Camera not ready; check board target, pin map, ribbon seating and sensor ID");
+        companion_link(false);
         return;
     }
 
     ESP_LOGI(TAG, "Waiting five seconds for PC receiver");
     vTaskDelay(pdMS_TO_TICKS(5000));
     capture_test();
-    ESP_LOGI(TAG, "Standalone still-capture test finished; UART transfer is not enabled yet");
+    ESP_LOGI(TAG, "Standalone still-capture test finished; starting UART handshake");
+    companion_link(true);
 }

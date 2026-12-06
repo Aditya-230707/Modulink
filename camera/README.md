@@ -72,14 +72,44 @@ python tools/receive_image.py --port COM8
 
 Close any serial monitor before opening the receiver. Press RESET after the receiver connects. Point the camera at a well-lit object you own. Three JPEGs are saved locally under tools/captures/; inspect them for image quality. The diagnostic transfer uses bounded Base64 chunks over the console, not the future binary board-to-board UART protocol. JPEG framing and length are checked, but visual inspection is still required. Do not commit captured images.
 
-## Planned MODULINK integration
+## Stage 2: MODULINK UART handshake (no SD card)
 
-After standalone capture is verified:
+This stage verifies both UART directions before adding JPEG transport. The camera
+keeps its existing three-image USB diagnostic and starts listening on UART1
+after that test finishes (or reports a sensor error if initialization fails).
 
-1. Add a framed UART protocol (command, length, payload, checksum) to send the software-compressed JPEG bytes to the Waveshare.
-2. Use crossed TX/RX, shared ground and 3.3 V UART logic; confirm the actual pins first.
-3. Power the camera board from an appropriate supply for its board design. Do not assume the Waveshare 3.3 V rail can power it.
-4. Add the UART receiver and camera display to the Waveshare `firmware/` project only after the standalone test is stable.
+| Waveshare controller | ESP32-CAM companion |
+| --- | --- |
+| GND | GND |
+| TX / GPIO43 | IO14 / RX |
+| RX / GPIO44 | IO13 / TX |
+
+These are 3.3 V logic signals. Use separate USB power for the two boards,
+do not join their power rails, and leave the existing MCP23017 wiring alone.
+GPIO13/14 are shared with the ESP32-CAM SD interface; do not insert/use an SD
+card. Disconnect both USB cables and any battery/supply before changing wiring.
+Verify labels and continuity and test with removable connections first.
+
+1. In the controller project, run `idf.py menuconfig`. Under Component config >
+   ESP System Settings > Channel for console output, choose USB Serial/JTAG
+   Controller. Save. Existing sdkconfig files are not overwritten by the new
+   default. The controller deliberately disables the link if a UART console
+   remains selected. Keep all other settings unchanged.
+2. Build/flash the camera project to its own port (COM8 on the prototype),
+   and the `firmware/` project to the separate Waveshare USB COM port. Do not
+   reset the IDF targets or erase flash.
+3. With power disconnected, connect the three verified signals. Restore power,
+   open the CAMERA tile, and allow time for the camera's boot diagnostic.
+4. The controller sends `MODULINK_HELLO` once per second at 115200 baud,
+   8N1. The companion replies `CAMERA_READY` or `CAMERA_ERROR`.
+   The tile displays CONNECTED, SENSOR ERROR, WAITING FOR CAMERA, or a
+   configuration/driver error. Losing replies for three seconds clears the
+   connected state. This confirms communication, not image transport.
+
+The camera USB port remains the diagnostic console while the dedicated UART
+carries only link messages. No image is sent to the controller yet.
+The next stage will add a length- and checksum-validated JPEG transfer and
+display. Board-to-board hardware acceptance remains pending.
 
 ## Safety
 

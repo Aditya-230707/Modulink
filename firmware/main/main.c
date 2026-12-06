@@ -7,6 +7,7 @@
 #include "freertos/semphr.h"
 #include "wireless.h"
 #include "modules.h"
+#include "camera_link.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -49,6 +50,7 @@ static SemaphoreHandle_t lcd_done;
 static radio_snapshot_t radios;
 static unsigned rendered_revision, rendered_module_revision;
 static module_snapshot_t module;
+static camera_link_state_t rendered_camera_state;
 static int list_page, selected_wifi = -1, keyboard_mode;
 static bool show_password; /* Hidden by default; user can toggle visibility. */
 static bool password_too_short;
@@ -221,7 +223,18 @@ static void draw_page(int page)
     draw_text(23, 59, "BACK", 1, C_BLUE);
     draw_text(12, 95, app_names[page], 2, C_DARK);
     rect(12, 123, 216, 1, C_BORDER);
-    if (page == 5) {
+    if (page == 0) {
+        camera_link_state_t state = camera_link_state();
+        card(12, 142, 216, 76);
+        draw_text(22, 153, "CAMERA UART LINK", 1, C_MUTED);
+        const char *status = state == CAMERA_LINK_READY ? "CONNECTED" :
+                             state == CAMERA_LINK_SENSOR_ERROR ? "SENSOR ERROR" :
+                             state == CAMERA_LINK_DISABLED ? "USB CONSOLE NEEDED" :
+                             state == CAMERA_LINK_UART_ERROR ? "UART ERROR" : "WAITING FOR CAMERA";
+        draw_text(22, 177, status, 1, state == CAMERA_LINK_READY ? C_GREEN : C_MUTED);
+        draw_text(22, 196, "115200 / GPIO43-44", 1, C_MUTED);
+        center_text(238, "IMAGE TRANSFER PENDING", 1, C_MUTED);
+    } else if (page == 5) {
         draw_text(12, 142, "DEVICE SETTINGS", 1, C_MUTED);
         card(12, 164, 216, 49);
         draw_text(22, 174, "MODULINK V0.5", 1, C_DARK);
@@ -499,6 +512,7 @@ static void redraw(void)
     else draw_page(current_page);
     rendered_revision = radios.revision;
     rendered_module_revision = module.revision;
+    rendered_camera_state = camera_link_state();
     flush_screen();
 }
 
@@ -654,6 +668,7 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.5");
     lcd_init();
+    camera_link_init();
     radio_init();
     radio_snapshot(&radios);
     frame = heap_caps_malloc(LCD_W * LCD_H * sizeof(uint16_t),
@@ -680,13 +695,15 @@ void app_main(void)
         bool pressed = touch_read(&x, &y);
         if (pressed && !was_pressed) handle_tap(x, y);
         was_pressed = pressed;
+        camera_link_tick();
         radio_tick();
         modules_poll();
         radio_snapshot(&radios);
         module = modules_snapshot();
         if (current_page != PAGE_PASSWORD &&
             (radios.revision != rendered_revision ||
-             (current_page == 2 && module.revision != rendered_module_revision))) redraw();
+             (current_page == 2 && module.revision != rendered_module_revision) ||
+             (current_page == 0 && camera_link_state() != rendered_camera_state))) redraw();
         vTaskDelay(pdMS_TO_TICKS(35));
     }
 }
