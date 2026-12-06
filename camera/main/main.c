@@ -155,8 +155,8 @@ static esp_err_t status_get(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, sensor_ready ?
-        "{\\"camera\\":\\"ready\\",\\"capture\\":\\"/capture\\"}" :
-        "{\\"camera\\":\\"error\\"}");
+        "{\"camera\":\"ready\",\"capture\":\"/capture\"}" :
+        "{\"camera\":\"error\"}");
 }
 
 static esp_err_t capture_get(httpd_req_t *req)
