@@ -1,4 +1,6 @@
 #include <stdlib.h>
+#include <stdio.h>
+#include "mbedtls/base64.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
@@ -46,7 +48,7 @@ static esp_err_t camera_start(void)
         .pin_sccb_scl = CAM_PIN_SIOC,
         .pin_pwdn = CAM_PIN_PWDN,
         .pin_reset = CAM_PIN_RESET,
-        .xclk_freq_hz = 20000000,
+        .xclk_freq_hz = 10000000, /* Verified on the GC2145 prototype. */
         .pixel_format = PIXFORMAT_RGB565,
         .frame_size = has_psram ? FRAMESIZE_QVGA : FRAMESIZE_QQVGA,
         .fb_location = has_psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM,
@@ -77,6 +79,30 @@ static esp_err_t camera_start(void)
     return ESP_OK;
 }
 
+static void send_jpeg_to_pc(const uint8_t *jpeg, size_t len)
+{
+    /* 192 input bytes produce at most 256 Base64 characters.
+       Each non-final chunk is divisible by three. */
+    unsigned char encoded[257];
+    printf("\nJPEG_BEGIN:%u\n", (unsigned)len);
+    for (size_t offset = 0; offset < len;) {
+        size_t n = len - offset;
+        if (n > 192) n = 192;
+        size_t out = 0;
+        if (mbedtls_base64_encode(encoded, sizeof(encoded), &out,
+                                  jpeg + offset, n) != 0) {
+            printf("JPEG_ABORT\n");
+            fflush(stdout);
+            return;
+        }
+        fwrite(encoded, 1, out, stdout);
+        putchar('\n');
+        offset += n;
+    }
+    printf("JPEG_END\n");
+    fflush(stdout);
+}
+
 static void capture_test(void)
 {
     for (unsigned attempt = 1; attempt <= 3; ++attempt) {
@@ -97,6 +123,7 @@ static void capture_test(void)
         if (converted && jpeg != NULL && jpeg_len > 0) {
             ESP_LOGI(TAG, "Software JPEG conversion succeeded: %u bytes",
                      (unsigned)jpeg_len);
+            send_jpeg_to_pc(jpeg, jpeg_len);
             free(jpeg);
         } else {
             ESP_LOGE(TAG, "RGB565-to-JPEG software conversion failed");
@@ -117,6 +144,8 @@ void app_main(void)
         return;
     }
 
+    ESP_LOGI(TAG, "Waiting five seconds for PC receiver");
+    vTaskDelay(pdMS_TO_TICKS(5000));
     capture_test();
     ESP_LOGI(TAG, "Standalone still-capture test finished; UART transfer is not enabled yet");
 }

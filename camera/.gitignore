@@ -1,0 +1,6 @@
+/build/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/tools/captures/
+/tools/__pycache__/

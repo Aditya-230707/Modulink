@@ -4,7 +4,7 @@ This directory is a **separate ESP-IDF application** for the ESP32-CAM companion
 
 ## Sensor format: important
 
-The camera module is marked **RHYX M21-45**. A community reference associates this module with the GC2145-family sensor and provides a working AI-Thinker ESP32-CAM pin map. Treat this as a likely identification rather than a verified silicon ID. The test firmware logs the sensor PID after probe; confirm it reports 0x2145 before relying on the GC2145 configuration.
+The camera module is marked **RHYX M21-45**. A community reference associates this module with the GC2145-family sensor and provides a working AI-Thinker ESP32-CAM pin map. The prototype serial log confirmed PID 0x2145. Other board revisions still require verification. The test firmware logs the sensor PID after probe; confirm it reports 0x2145 before relying on the GC2145 configuration.
 
 Espressif's current `espressif/esp32-camera` driver includes GC2145 support. Its sensor table lists GC2145 output formats as YUV/YCbCr422, RAW Bayer and RGB565; it does **not** list native JPEG compression. Therefore:
 
@@ -44,11 +44,11 @@ idf.py menuconfig
 idf.py build
 ```
 
-In menuconfig, enable/configure **4 MB Quad PSRAM** only if the camera board's memory chip/specification confirms it is fitted. The application falls back to QQVGA in internal RAM when PSRAM is not initialised. Flash only this ESP32-CAM project to the camera board, not to the Waveshare.
+In menuconfig, enable/configure external Quad PSRAM only if the camera board's memory chip/specification confirms it is fitted. The application falls back to QQVGA in internal RAM when PSRAM is not initialised. Flash only this ESP32-CAM project to the camera board, not to the Waveshare.
 
 ## Current test firmware
 
-Once the pin-map guard is removed by entering confirmed values, the app:
+With the verified prototype pin map, the app:
 
 1. Initialises the camera using RGB565 (never native JPEG for RHYX M21-45 / GC2145).
 2. Uses QVGA and PSRAM when detected; otherwise it falls back to QQVGA and internal DRAM.
@@ -57,6 +57,20 @@ Once the pin-map guard is removed by entering confirmed values, the app:
 5. Repeats a few still captures to check stability.
 
 Keep Wi-Fi disabled during this first bring-up. Raw RGB capture has higher memory/bus load than JPEG and Espressif warns that RGB/YUV capture is particularly demanding when Wi-Fi is active. The camera project defaults to the legacy SCCB I2C backend at 100 kHz for the ESP-IDF 5.5.6 bring-up test. This is a diagnostic workaround for SCCB write timeouts seen with the newer I2C backend; it does not change the camera GPIO map.
+
+## Prototype hardware results and JPEG export
+
+On the tested ESP32-D0WD-V3, ESP-IDF 5.5.6 reported 4 MB flash and 8 MB physical PSRAM (4 MB mapped), with a passing PSRAM test. Reducing XCLK from 20 MHz to 10 MHz allowed GC2145 initialization and three QVGA RGB565 captures with successful JPEG conversion. Visual verification remains pending.
+
+From the camera directory, retain the working local sdkconfig (4 MB flash, PSRAM enabled at 40 MHz). Do not reset the target again if already configured.
+
+```powershell
+idf.py build
+idf.py -p COM8 -b 115200 flash
+python tools/receive_image.py --port COM8
+```
+
+Close any serial monitor before opening the receiver. Press RESET after the receiver connects. Point the camera at a well-lit object you own. Three JPEGs are saved locally under tools/captures/; inspect them for image quality. The diagnostic transfer uses bounded Base64 chunks over the console, not the future binary board-to-board UART protocol. JPEG framing and length are checked, but visual inspection is still required. Do not commit captured images.
 
 ## Planned MODULINK integration
 
