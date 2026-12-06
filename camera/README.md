@@ -4,7 +4,7 @@ This directory is a **separate ESP-IDF application** for the ESP32-CAM companion
 
 ## Sensor format: important
 
-The camera module is marked **RHYX M21-45**. Community/vendor documentation commonly associates this marking with a GC2145-family sensor, but some material uses inconsistent GC2145/GC2541 naming. Treat the marking as a clue, not a verified sensor silicon ID. The firmware logs the sensor PID after successful probe; use that result to confirm the driver match.
+The camera module is marked **RHYX M21-45**. A community reference associates this module with the GC2145-family sensor and provides a working AI-Thinker ESP32-CAM pin map. Treat this as a likely identification rather than a verified silicon ID. The test firmware logs the sensor PID after probe; confirm it reports 0x2145 before relying on the GC2145 configuration.
 
 Espressif's current `espressif/esp32-camera` driver includes GC2145 support. Its sensor table lists GC2145 output formats as YUV/YCbCr422, RAW Bayer and RGB565; it does **not** list native JPEG compression. Therefore:
 
@@ -35,16 +35,16 @@ Do not copy a generic AI-Thinker pin map until the board is verified to use that
 
 The component manifest pins Espressif's `esp32-camera` component to version 2.2.0, which includes the GC2145 sensor support used by this project. Use the installed ESP-IDF 5.5.6 environment in VS Code.
 
-After the exact board and GPIO map have been confirmed and entered in `main/camera_board_pins.h`:
+Using the current AI-Thinker-compatible configuration, start in the ESP-IDF 5.5.6 terminal:
 
 ```powershell
 cd camera
-idf.py set-target <confirmed-target>
+idf.py set-target esp32
 idf.py menuconfig
 idf.py build
 ```
 
-In menuconfig, confirm **GC2145 support** is enabled (it defaults to enabled in the component) and enable/configure PSRAM only if the exact board has PSRAM. Do not flash until the pin map and target are verified.
+In menuconfig, enable/configure **4 MB Quad PSRAM** only if the camera board's memory chip/specification confirms it is fitted. The application falls back to QQVGA in internal RAM when PSRAM is not initialised. Flash only this ESP32-CAM project to the camera board, not to the Waveshare.
 
 ## Current test firmware
 
