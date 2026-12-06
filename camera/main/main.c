@@ -1,18 +1,31 @@
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #include "esp_camera.h"
 #include "sensor.h"
 #include "img_converters.h"
 #include "esp_log.h"
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
 #include "esp_psram.h"
+#endif
 #include "camera_board_pins.h"
 
 static const char *TAG = "MODULINK_CAMERA";
 
+static bool camera_has_psram(void)
+{
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    return esp_psram_is_initialized();
+#else
+    /* Keep the default build linkable when PSRAM support is not configured. */
+    return false;
+#endif
+}
+
 static esp_err_t camera_start(void)
 {
-    const bool has_psram = esp_psram_is_initialized();
+    const bool has_psram = camera_has_psram();
 
     camera_config_t config = {
         .ledc_channel = LEDC_CHANNEL_0,
@@ -41,7 +54,7 @@ static esp_err_t camera_start(void)
         .fb_count = 1,
     };
 
-    ESP_LOGI(TAG, "PSRAM: %s", has_psram ? "available" : "not detected");
+    ESP_LOGI(TAG, "PSRAM: %s", has_psram ? "available" : "not configured/available");
     ESP_LOGI(TAG, "Starting sensor in RGB565; native JPEG mode is intentionally disabled");
 
     esp_err_t err = esp_camera_init(&config);
