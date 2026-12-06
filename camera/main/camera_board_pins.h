@@ -1,21 +1,38 @@
 #pragma once
 
 /*
- * RHYX M21-45 sensor module: commonly identified as GC2145-family.
+ * MODULINK ESP32-CAM companion board.
  *
- * IMPORTANT: the sensor marking does not determine the ESP32-CAM board's GPIO
- * map. Fill these definitions from the exact board revision/schematic, then
- * change MODULINK_CAMERA_PINMAP_CONFIRMED to 1.
+ * The supplied module photo shows the common ESP32-CAM 16-pin header layout
+ * and is paired with an ESP32-CAM-MB V1.0 programmer. This is configured as
+ * the AI-Thinker-compatible ESP32-CAM pin map.
+ *
+ * Verify the board revision and sensor PID in the serial log on first boot.
+ * If the camera board is a different ESP32-CAM variant, do not reuse this map.
  */
-#define MODULINK_CAMERA_PINMAP_CONFIRMED 0
 
-#if !MODULINK_CAMERA_PINMAP_CONFIRMED
-#error "Confirm the ESP32-CAM board revision and enter its camera GPIO map before building or flashing."
-#endif
+/* Camera power/control */
+#define CAM_PIN_PWDN   32
+#define CAM_PIN_RESET  -1
 
-/* Required definitions to add after confirming the board:
- * CAM_PIN_PWDN, CAM_PIN_RESET,
- * CAM_PIN_XCLK, CAM_PIN_SIOD, CAM_PIN_SIOC,
- * CAM_PIN_D0 ... CAM_PIN_D7,
- * CAM_PIN_VSYNC, CAM_PIN_HREF, CAM_PIN_PCLK.
- */
+/* Camera clock and SCCB/I2C control */
+#define CAM_PIN_XCLK    0
+#define CAM_PIN_SIOD   26
+#define CAM_PIN_SIOC   27
+
+/* Camera parallel data bus: D0=Y2 through D7=Y9 */
+#define CAM_PIN_D0      5
+#define CAM_PIN_D1     18
+#define CAM_PIN_D2     19
+#define CAM_PIN_D3     21
+#define CAM_PIN_D4     36
+#define CAM_PIN_D5     39
+#define CAM_PIN_D6     34
+#define CAM_PIN_D7     35
+
+#define CAM_PIN_VSYNC  25
+#define CAM_PIN_HREF   23
+#define CAM_PIN_PCLK   22
+
+/* On-board white flash LED is commonly GPIO4; not enabled in the test. */
+#define CAM_PIN_FLASH   4
