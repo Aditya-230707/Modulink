@@ -8,7 +8,6 @@ An open-source modular embedded handheld powered by the Waveshare ESP32-S3-Touch
 - **v0.2:** white-theme six-tile home launcher.
 - **v0.3:** touchscreen tile navigation and Back using the CST816T.
 - **v0.4 (candidate):** refreshed white cards, asynchronous Wi-Fi and BLE menus, actual connection state and DMA completion synchronization.
-
 - **v0.5 (candidate):** MCP23017 expansion and passive module ID, LED output and button input demo. Wi-Fi retained; Wi-Fi station and SoftAP hardware troubleshooting deferred.
 
 ### v0.4 wireless menu
@@ -57,6 +56,10 @@ The display and CST816T touch GPIOs remain identical to v0.3. Cameras and audio 
 See [wiring and hardware test guide](docs/module-detection.md). The existing 100 kHz I2C bus is shared with the touch controller. MCP23017 is assumed at 0x20, with default BANK=0 register mapping after power-on reset. Three active-low ID contacts identify the module after three consistent readings. No live hot-plug: power off before exchanging modules. The camera/audio/microphone IDs are recognized but their drivers remain future work.
 
 Wi-Fi discovery and all wireless screens are retained. Station and SoftAP connection failures also occurred with the official ESP-IDF examples on the prototype board; Wi-Fi is not a dependency of v0.5. The new module demo can be tested with Wi-Fi off.
+
+## ESP32-CAM companion project
+
+The `camera/` directory is a **separate ESP-IDF application** for the ESP32-CAM companion processor. The primary Waveshare controller firmware remains in `firmware/`. Develop and validate the ESP32-CAM independently: identify its exact chip, sensor and pin map, capture a JPEG locally, and only then implement UART transfer to the Waveshare. The companion scaffold intentionally blocks camera builds until the board-specific pin map is confirmed; do not substitute a generic ESP32-CAM pin map. See [camera development instructions](camera/README.md).
 
 ## License
 
