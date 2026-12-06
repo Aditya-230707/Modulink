@@ -56,7 +56,7 @@ Once the pin-map guard is removed by entering confirmed values, the app:
 4. Converts the RGB565 frame to JPEG in software and logs the resulting JPEG length.
 5. Repeats a few still captures to check stability.
 
-Keep Wi-Fi disabled during this first bring-up. Raw RGB capture has higher memory/bus load than JPEG and Espressif warns that RGB/YUV capture is particularly demanding when Wi-Fi is active.
+Keep Wi-Fi disabled during this first bring-up. Raw RGB capture has higher memory/bus load than JPEG and Espressif warns that RGB/YUV capture is particularly demanding when Wi-Fi is active. The camera project defaults to the legacy SCCB I2C backend at 100 kHz for the ESP-IDF 5.5.6 bring-up test. This is a diagnostic workaround for SCCB write timeouts seen with the newer I2C backend; it does not change the camera GPIO map.
 
 ## Planned MODULINK integration
 
