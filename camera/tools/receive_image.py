@@ -11,7 +11,14 @@ def receive(port, baud, count, timeout, output):
     saved = 0
     data = bytearray()
     expected = None
-    with serial.Serial(port, baud, timeout=1) as ser:
+    # Keep auto-reset lines inactive before opening the ESP32-CAM-MB.
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 1
+    ser.dtr = False
+    ser.rts = False
+    with ser:
         print("Connected. Press RESET on the ESP32-CAM-MB.")
         deadline = time.monotonic() + timeout
         while saved < count and time.monotonic() < deadline:
