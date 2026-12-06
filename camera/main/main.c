@@ -216,7 +216,15 @@ static esp_err_t start_camera_ap(void)
     if ((err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return err;
     if ((err = esp_wifi_set_mode(WIFI_MODE_AP)) != ESP_OK) return err;
     if ((err = esp_wifi_set_config(WIFI_IF_AP, &ap)) != ESP_OK) return err;
+    ESP_LOGI(TAG, "Starting Wi-Fi RF calibration before camera initialization");
     if ((err = esp_wifi_start()) != ESP_OK) return err;
+    /* ESP-IDF uses quarter-dBm units; the limit applies after Wi-Fi starts. */
+    err = esp_wifi_set_max_tx_power(40);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Unable to limit Wi-Fi TX power: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi TX power limited to 10 dBm");
+    }
     ESP_LOGI(TAG, "Camera Wi-Fi AP started: SSID=%s, IP=192.168.4.1", CAM_AP_SSID);
     return ESP_OK;
 }
@@ -244,13 +252,26 @@ static esp_err_t start_http(void)
 void app_main(void)
 {
     ESP_LOGI(TAG, "MODULINK Wi-Fi camera companion starting");
-    sensor_ready = camera_start() == ESP_OK;
-    if (!sensor_ready) ESP_LOGE(TAG, "Sensor unavailable; Wi-Fi status will report error");
+    /* Keep the sensor in power-down while the radio performs calibration.
+       The camera driver handles releasing PWDN during its normal probe. */
+    if (CAM_PIN_PWDN >= 0) {
+        esp_err_t pwdn_err = gpio_set_direction(CAM_PIN_PWDN, GPIO_MODE_OUTPUT);
+        if (pwdn_err == ESP_OK) pwdn_err = gpio_set_level(CAM_PIN_PWDN, 1);
+        if (pwdn_err != ESP_OK) {
+            ESP_LOGE(TAG, "Camera power-down control failed: %s", esp_err_to_name(pwdn_err));
+            return;
+        }
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
     esp_err_t err = start_camera_ap();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Camera AP failed: %s", esp_err_to_name(err));
         return;
     }
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGI(TAG, "Wi-Fi started; initializing camera sensor");
+    sensor_ready = camera_start() == ESP_OK;
+    if (!sensor_ready) ESP_LOGE(TAG, "Sensor unavailable; Wi-Fi status will report error");
     err = start_http();
     if (err != ESP_OK) ESP_LOGE(TAG, "HTTP server failed: %s", esp_err_to_name(err));
 }
