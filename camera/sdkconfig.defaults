@@ -1,0 +1,2 @@
+# Board-specific target and PSRAM configuration are intentionally not
+# fixed until the exact ESP32-CAM variant is identified.
