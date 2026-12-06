@@ -1,2 +1,5 @@
-# Board-specific target and PSRAM configuration are intentionally not
-# fixed until the exact ESP32-CAM variant is identified.
+# RHYX M21-45 is commonly associated with the GC2145 sensor family.
+# Keep GC2145 support enabled in the Espressif camera component.
+CONFIG_GC2145_SUPPORT=y
+
+# Enable PSRAM only after confirming that the ESP32-CAM board has it.
