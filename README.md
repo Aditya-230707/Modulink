@@ -59,7 +59,7 @@ Wi-Fi discovery and all wireless screens are retained. Station and SoftAP connec
 
 ## ESP32-CAM companion project
 
-The `camera/` directory is a **separate ESP-IDF application** for the ESP32-CAM companion processor. The camera module is marked RHYX M21-45 and is commonly associated with the GC2145 family. Espressif's camera driver lists GC2145 output as RGB565/YUV/RAW Bayer rather than native JPEG, so the companion project captures RGB565 and uses software JPEG conversion when a compressed image is needed. The primary Waveshare controller firmware remains in `firmware/`. The camera GPIO map and ESP32-CAM target are still guarded pending identification of the exact board revision; do not flash a generic pin map. See [camera development instructions](camera/README.md).
+The `camera/` directory is a **separate ESP-IDF application** for the ESP32-CAM companion processor. The camera module is marked RHYX M21-45 and is commonly associated with the GC2145 family. Espressif's camera driver lists GC2145 output as RGB565/YUV/RAW Bayer rather than native JPEG, so the companion project captures RGB565 and uses software JPEG conversion when a compressed image is needed. The primary Waveshare controller firmware remains in `firmware/`. The supplied photos show the common ESP32-CAM header layout with an ESP32-CAM-MB V1.0 programmer. The companion project uses the AI-Thinker-compatible pin map and original ESP32 target; validate the detected sensor PID and a still capture before adding UART. See [camera development instructions](camera/README.md).
 
 ## License
 
