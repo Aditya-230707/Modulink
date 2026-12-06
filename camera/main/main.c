@@ -2,6 +2,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "driver/uart.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_http_server.h"
+#include "nvs_flash.h"
 #include "driver/gpio.h"
 #include "mbedtls/base64.h"
 #include "freertos/FreeRTOS.h"
@@ -138,72 +143,114 @@ static void capture_test(void)
     }
 }
 
-/* Dedicated companion UART; UART0 remains the USB programmer/diagnostic console.
-   GPIO13/14 are SD-card signals on this board: do not use an SD card. */
-static void companion_link(bool sensor_ready)
-{
-    const uart_config_t cfg = {
-        .baud_rate = 115200,
-        .data_bits = UART_DATA_8_BITS,
-        .parity = UART_PARITY_DISABLE,
-        .stop_bits = UART_STOP_BITS_1,
-        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .source_clk = UART_SCLK_DEFAULT,
-    };
-    esp_err_t err = uart_param_config(UART_NUM_1, &cfg);
-    if (err == ESP_OK) err = uart_set_pin(UART_NUM_1, 13, 14,
-                                          UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    if (err == ESP_OK) err = gpio_pullup_en(GPIO_NUM_14);
-    if (err == ESP_OK) err = uart_driver_install(UART_NUM_1, 512, 0, 0, NULL, 0);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Companion UART setup failed: %s", esp_err_to_name(err));
-        return;
-    }
+/* Wi-Fi camera companion. No GPIO UART connection is required.
+ * Credentials are demonstration-only; replace before using publicly. */
+#define CAM_AP_SSID "MODULINK-CAMERA"
+#define CAM_AP_PASS "ModulinkCam26"
 
-    ESP_LOGI(TAG, "Companion UART listening: TX=13 RX=14, 115200 8N1");
-    const char *reply = sensor_ready ? "CAMERA_READY\n" : "CAMERA_ERROR\n";
-    char line[32];
-    size_t used = 0;
-    bool overflow = false;
-    uint8_t bytes[32];
-    bool reported = false;
-    for (;;) {
-        int n = uart_read_bytes(UART_NUM_1, bytes, sizeof(bytes), pdMS_TO_TICKS(100));
-        for (int i = 0; i < n; ++i) {
-            if (bytes[i] == '\r') continue;
-            if (bytes[i] == '\n') {
-                if (!overflow && used == sizeof("MODULINK_HELLO") - 1 &&
-                    memcmp(line, "MODULINK_HELLO", used) == 0) {
-                    uart_write_bytes(UART_NUM_1, reply, strlen(reply));
-                    if (!reported) {
-                        ESP_LOGI(TAG, "MODULINK handshake: %s", sensor_ready ? "READY" : "SENSOR ERROR");
-                        reported = true;
-                    }
-                }
-                used = 0;
-                overflow = false;
-            } else if (used < sizeof(line)) {
-                line[used++] = (char)bytes[i];
-            } else {
-                overflow = true;
-            }
-        }
+static bool sensor_ready;
+
+static esp_err_t status_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, sensor_ready ?
+        "{\\"camera\\":\\"ready\\",\\"capture\\":\\"/capture\\"}" :
+        "{\\"camera\\":\\"error\\"}");
+}
+
+static esp_err_t capture_get(httpd_req_t *req)
+{
+    if (!sensor_ready) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "Camera sensor unavailable");
     }
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "Capture failed");
+    }
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0;
+    bool ok = frame2jpg(fb, 75, &jpg, &jpg_len);
+    esp_camera_fb_return(fb);
+    if (!ok || !jpg || !jpg_len) {
+        free(jpg);
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        return httpd_resp_sendstr(req, "JPEG conversion failed");
+    }
+    httpd_resp_set_type(req, "image/jpeg");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, (const char *)jpg, jpg_len);
+    ESP_LOGI(TAG, "HTTP capture: %u JPEG bytes, result=%s",
+             (unsigned)jpg_len, esp_err_to_name(err));
+    free(jpg);
+    return err;
+}
+
+static esp_err_t start_camera_ap(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "NVS requires maintenance; refusing to erase existing data automatically");
+        return err;
+    }
+    if (err != ESP_OK) return err;
+    if ((err = esp_netif_init()) != ESP_OK) return err;
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+    if (!esp_netif_create_default_wifi_ap()) return ESP_FAIL;
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    if ((err = esp_wifi_init(&cfg)) != ESP_OK) return err;
+    wifi_config_t ap = {
+        .ap = {
+            .ssid = CAM_AP_SSID,
+            .ssid_len = sizeof(CAM_AP_SSID) - 1,
+            .password = CAM_AP_PASS,
+            .channel = 6,
+            .max_connection = 2,
+            .authmode = WIFI_AUTH_WPA2_PSK,
+            .pmf_cfg = { .required = true },
+        },
+    };
+    if ((err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return err;
+    if ((err = esp_wifi_set_mode(WIFI_MODE_AP)) != ESP_OK) return err;
+    if ((err = esp_wifi_set_config(WIFI_IF_AP, &ap)) != ESP_OK) return err;
+    if ((err = esp_wifi_start()) != ESP_OK) return err;
+    ESP_LOGI(TAG, "Camera Wi-Fi AP started: SSID=%s, IP=192.168.4.1", CAM_AP_SSID);
+    return ESP_OK;
+}
+
+static esp_err_t start_http(void)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.stack_size = 8192;
+    config.lru_purge_enable = true;
+    httpd_handle_t server = NULL;
+    esp_err_t err = httpd_start(&server, &config);
+    if (err != ESP_OK) return err;
+    const httpd_uri_t status_uri = {
+        .uri = "/status", .method = HTTP_GET, .handler = status_get,
+    };
+    const httpd_uri_t capture_uri = {
+        .uri = "/capture", .method = HTTP_GET, .handler = capture_get,
+    };
+    if ((err = httpd_register_uri_handler(server, &status_uri)) != ESP_OK) return err;
+    if ((err = httpd_register_uri_handler(server, &capture_uri)) != ESP_OK) return err;
+    ESP_LOGI(TAG, "Camera HTTP ready: http://192.168.4.1/status and /capture");
+    return ESP_OK;
 }
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "MODULINK RHYX M21-45 camera companion starting");
-
-    if (camera_start() != ESP_OK) {
-        ESP_LOGE(TAG, "Camera not ready; check board target, pin map, ribbon seating and sensor ID");
-        companion_link(false);
+    ESP_LOGI(TAG, "MODULINK Wi-Fi camera companion starting");
+    sensor_ready = camera_start() == ESP_OK;
+    if (!sensor_ready) ESP_LOGE(TAG, "Sensor unavailable; Wi-Fi status will report error");
+    esp_err_t err = start_camera_ap();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Camera AP failed: %s", esp_err_to_name(err));
         return;
     }
-
-    ESP_LOGI(TAG, "Waiting five seconds for PC receiver");
-    vTaskDelay(pdMS_TO_TICKS(5000));
-    capture_test();
-    ESP_LOGI(TAG, "Standalone still-capture test finished; starting UART handshake");
-    companion_link(true);
+    err = start_http();
+    if (err != ESP_OK) ESP_LOGE(TAG, "HTTP server failed: %s", esp_err_to_name(err));
 }
