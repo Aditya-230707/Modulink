@@ -60,7 +60,7 @@ Keep Wi-Fi disabled during this first bring-up. Raw RGB capture has higher memor
 
 ## Prototype hardware results and JPEG export
 
-On the tested ESP32-D0WD-V3, ESP-IDF 5.5.6 reported 4 MB flash and 8 MB physical PSRAM (4 MB mapped), with a passing PSRAM test. Reducing XCLK from 20 MHz to 10 MHz allowed GC2145 initialization and three QVGA RGB565 captures with successful JPEG conversion. Visual verification remains pending.
+On the tested ESP32-D0WD-V3, ESP-IDF 5.5.6 reported 4 MB flash and 8 MB physical PSRAM (4 MB mapped), with a passing PSRAM test. Reducing XCLK from 20 MHz to 10 MHz allowed GC2145 initialization and three QVGA RGB565 captures with successful JPEG conversion. The user confirmed that all three received JPEGs were visible after disabling DTR/RTS before opening COM8. Standalone capture and serial export passed on the prototype; board-to-board UART remains untested.
 
 From the camera directory, retain the working local sdkconfig (4 MB flash, PSRAM enabled at 40 MHz). Do not reset the target again if already configured.
 
