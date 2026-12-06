@@ -2,6 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_camera.h"
+#include "sensor.h"
 #include "img_converters.h"
 #include "esp_log.h"
 #include "esp_psram.h"
