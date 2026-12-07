@@ -8,7 +8,7 @@ firmware change is necessary.
 
 Turn off and unplug both boards and disconnect any battery before connecting
 or exchanging modules. Identify the actual silkscreen/test pads on your board.
-Do not solder to unlabeled pads or connect 5V to the microphone.
+Do not solder to unlabeled pads or connect 5V to the microphone. IMPORTANT: TP8 is GPIO0 (BOOT), NOT GPIO2. Do not connect microphone SD to TP8; use the GPIO2-labelled extension connector contact. Confirm the exact board revision and connector layout before wiring.
 
 | INMP441 breakout | Waveshare |
 | --- | --- |
@@ -16,7 +16,7 @@ Do not solder to unlabeled pads or connect 5V to the microphone.
 | GND | GND (TP2, shared ground) |
 | SCK (BCLK) | GPIO17 (TP10) |
 | WS (LRCL) | GPIO18 (TP11) |
-| SD (DOUT) | GPIO2 (TP8) |
+| SD (DOUT) | GPIO2 on the expansion connector (NOT TP8) |
 | L/R | GND (left slot) |
 
 Confirm whether the breakout already has a 100k SD-to-GND resistor; add one
