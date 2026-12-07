@@ -64,7 +64,7 @@ no set-target, erase-flash, camera flash, or sdkconfig changes are needed.
 If the branch already exists locally, use a different local branch name
 or its existing worktree. Stop any other serial monitor on the same port.
 
-## Acceptance tests (physical hardware pending)
+## Acceptance tests (microphone-only hardware validation completed)
 
 1. With no microphone, flash the Waveshare and check home, touch, and camera.
 2. Power off both boards, wire the microphone, inspect wiring, then power on.
@@ -79,9 +79,20 @@ or its existing worktree. Stop any other serial monitor on the same port.
 9. With power off, remove mic and then reboot. Starting Audio should show
    NO SIGNAL or an error, not crash; stop it and verify Camera again.
 
-No ESP-IDF toolchain or hardware was available for the contributor build.
-Physical pin access, actual sound measurements and regression remain to be
-confirmed before merge.
+## Physical hardware validation (user-reported, December 2026)
+
+- ESP-IDF 5.5.6 firmware built and flashed successfully to Waveshare ESP32-S3-Touch-LCD-1.69.
+- Speech/silence response: 5/5 successful cycles; approximately -45 dBFS quiet and -12 dBFS while speaking (33 dB digital level increase).
+- START MIC / STOP MIC: 10/10 cycles successful, no touchscreen freeze or unexpected reboot, sound response still functional after final START.
+- USB power-cycle: normal boot, mic initially stopped, sound response after manually starting mic, touchscreen responsive.
+- Readings are digital dBFS, not calibrated sound pressure.
+
+### Deferred / not yet verified
+
+- Camera and microphone coexistence and camera regression: DEFERRED while camera hardware is away for packing/covering. Preserve known-good v0.6 camera release.
+- Audio-page Back navigation stopping I2S: not yet tested.
+- Disconnected-microphone behavior / physical removal: not yet tested. Floating I2S SD can give varying samples, so the level meter is not reliable automatic hardware-presence detection.
+- Full v0.7 integration is not validated; do not merge until remaining tests pass.
 
 References:
 - [Waveshare pinout](https://docs.waveshare.com/ESP32-S3-Touch-LCD-1.69)
