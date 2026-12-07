@@ -71,7 +71,7 @@ v0.7 adds an on-demand local INMP441 I2S sound-level meter to the Audio
 page. The camera protocol, camera application and tested power/configuration
 are retained. No audio recording or wireless audio transmission is included.
 See [INMP441 wiring, build and acceptance tests](docs/audio-inmp441.md).
-v0.7 is a candidate until built and tested on the actual hardware.
+v0.7 microphone-only hardware validation completed (user-reported, December 2026): ESP-IDF 5.5.6 build/flash succeeded; 5/5 speech/silence response cycles (approximately -45 dBFS quiet, -12 dBFS speaking); 10/10 I2S START/STOP cycles with no freeze or reboot; power-cycle recovery succeeded, with microphone initially stopped. dBFS is not calibrated sound-pressure level. Camera + microphone coexistence and camera regression are **deferred** because the camera is temporarily unavailable; Back-navigation cleanup and disconnected-microphone handling are also unverified. Keep v0.6 unchanged and do not merge the v0.7 candidate until outstanding checks pass.
 
 ## License
 
