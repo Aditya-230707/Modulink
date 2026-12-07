@@ -8,7 +8,6 @@ An open-source modular embedded handheld powered by the Waveshare ESP32-S3-Touch
 - **v0.2:** white-theme six-tile home launcher.
 - **v0.3:** touchscreen tile navigation and Back using the CST816T.
 - **v0.4 (candidate):** refreshed white cards, asynchronous Wi-Fi and BLE menus, actual connection state and DMA completion synchronization.
-
 - **v0.5 (candidate):** MCP23017 expansion and passive module ID, LED output and button input demo. Wi-Fi retained; Wi-Fi station and SoftAP hardware troubleshooting deferred.
 
 ### v0.4 wireless menu
@@ -57,6 +56,10 @@ The display and CST816T touch GPIOs remain identical to v0.3. Cameras and audio 
 See [wiring and hardware test guide](docs/module-detection.md). The existing 100 kHz I2C bus is shared with the touch controller. MCP23017 is assumed at 0x20, with default BANK=0 register mapping after power-on reset. Three active-low ID contacts identify the module after three consistent readings. No live hot-plug: power off before exchanging modules. The camera/audio/microphone IDs are recognized but their drivers remain future work.
 
 Wi-Fi discovery and all wireless screens are retained. Station and SoftAP connection failures also occurred with the official ESP-IDF examples on the prototype board; Wi-Fi is not a dependency of v0.5. The new module demo can be tested with Wi-Fi off.
+
+## ESP32-CAM companion project
+
+The `camera/` directory is a **separate ESP-IDF application** for the ESP32-CAM companion processor. The camera module is marked RHYX M21-45 and is commonly associated with the GC2145 family. Espressif's camera driver lists GC2145 output as RGB565/YUV/RAW Bayer rather than native JPEG, so the companion project captures RGB565 and uses software JPEG conversion when a compressed image is needed. The primary Waveshare controller firmware remains in `firmware/`. The supplied photos show the common ESP32-CAM header layout with an ESP32-CAM-MB V1.0 programmer. The companion project uses the AI-Thinker-compatible pin map and original ESP32 target; validate the detected sensor PID and a still capture before adding UART. See [camera development instructions](camera/README.md).
 
 ## License
 
