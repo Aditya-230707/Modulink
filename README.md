@@ -61,6 +61,18 @@ Wi-Fi discovery and all wireless screens are retained. Station and SoftAP connec
 
 The `camera/` directory is a **separate ESP-IDF application** for the ESP32-CAM companion processor. The camera module is marked RHYX M21-45 and is commonly associated with the GC2145 family. Espressif's camera driver lists GC2145 output as RGB565/YUV/RAW Bayer rather than native JPEG, so the companion project captures RGB565 and uses software JPEG conversion when a compressed image is needed. The primary Waveshare controller firmware remains in `firmware/`. The supplied photos show the common ESP32-CAM header layout with an ESP32-CAM-MB V1.0 programmer. The companion project uses the AI-Thinker-compatible pin map and original ESP32 target; validate the detected sensor PID and a still capture before adding UART. See [camera development instructions](camera/README.md).
 
+## v0.6 camera release and v0.7 audio candidate
+
+v0.6 on-demand JPEG capture over UART and touchscreen preview passed the
+reported hardware reliability checks. The release branch preserves the
+tested camera and controller sdkconfig and dependency locks.
+
+v0.7 adds an on-demand local INMP441 I2S sound-level meter to the Audio
+page. The camera protocol, camera application and tested power/configuration
+are retained. No audio recording or wireless audio transmission is included.
+See [INMP441 wiring, build and acceptance tests](docs/audio-inmp441.md).
+v0.7 microphone-only hardware validation completed (user-reported, December 2026): ESP-IDF 5.5.6 build/flash succeeded; 5/5 speech/silence response cycles (approximately -45 dBFS quiet, -12 dBFS speaking); 10/10 I2S START/STOP cycles with no freeze or reboot; power-cycle recovery succeeded, with microphone initially stopped. dBFS is not calibrated sound-pressure level. Camera + microphone coexistence and camera regression are **deferred** because the camera is temporarily unavailable; Back-navigation cleanup and disconnected-microphone handling are also unverified. Keep v0.6 unchanged and do not merge the v0.7 candidate until outstanding checks pass.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
