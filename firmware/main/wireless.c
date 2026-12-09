@@ -16,6 +16,10 @@
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+#include "host/ble_store.h"
+#include "os/os_mbuf.h"
+
+void ble_store_config_init(void);
 
 static radio_snapshot_t status;
 static SemaphoreHandle_t lock;
@@ -23,6 +27,11 @@ static bool nvs_ok, wifi_initialized, wifi_setup_attempted, ble_initialized, ble
 static uint8_t own_addr;
 static uint16_t ble_handle = BLE_HS_CONN_HANDLE_NONE;
 static int64_t wifi_deadline, wifi_retry_at;
+static uint16_t music_report_handle;
+static bool music_subscribed, music_encrypted, music_release_pending;
+static int64_t music_release_at;
+static void music_advertise(void);
+static void music_tick(void);
 static unsigned wifi_retries;
 #define WIFI_MAX_JOIN_RETRIES 2
 static wifi_ap_record_t aps[RADIO_MAX_RESULTS];
@@ -299,6 +308,7 @@ void radio_wifi_disconnect(void)
 
 void radio_tick(void)
 {
+    music_tick();
     enter();
     int64_t now = esp_timer_get_time();
     bool timeout = status.wifi == RADIO_CONNECTING && now >= wifi_deadline;
@@ -326,6 +336,105 @@ void radio_tick(void)
             leave();
         }
     }
+}
+
+/* HID over GATT, consumer-control only. No keyboard or audio streaming. */
+static const uint8_t music_map[] = {
+    0x05,0x0c, 0x09,0x01, 0xa1,0x01, 0x85,0x01,
+    0x15,0x00, 0x26,0xff,0x03, 0x19,0x00, 0x2a,0xff,0x03,
+    0x75,0x10, 0x95,0x01, 0x81,0x00, 0xc0
+};
+static const uint8_t hid_info[] = {0x11,0x01,0x00,0x02};
+static const uint8_t report_ref[] = {1,1};
+static const uint8_t zero_report[] = {0,0};
+static int music_access(uint16_t conn, uint16_t attr,
+                        struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    (void)conn; (void)attr;
+    uintptr_t kind = (uintptr_t)arg;
+    if (kind == 4) {
+        uint8_t value;
+        if (OS_MBUF_PKTLEN(ctxt->om) != 1 ||
+            os_mbuf_copydata(ctxt->om, 0, 1, &value) || value > 1)
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        return 0; // HID suspend/exit suspend; no background reports.
+    }
+    const uint8_t *data = kind == 1 ? hid_info : kind == 2 ? music_map :
+                          kind == 3 ? report_ref : zero_report;
+    size_t len = kind == 1 ? sizeof(hid_info) : kind == 2 ? sizeof(music_map) : 2;
+    return os_mbuf_append(ctxt->om, data, len) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+static const struct ble_gatt_dsc_def music_descriptors[] = {
+    { .uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ | BLE_ATT_F_READ_ENC,
+      .access_cb = music_access, .arg = (void *)3 },
+    {0}
+};
+static const struct ble_gatt_chr_def music_chars[] = {
+    { .uuid = BLE_UUID16_DECLARE(0x2a4a), .access_cb = music_access, .arg = (void *)1,
+      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC },
+    { .uuid = BLE_UUID16_DECLARE(0x2a4b), .access_cb = music_access, .arg = (void *)2,
+      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC },
+    { .uuid = BLE_UUID16_DECLARE(0x2a4c), .access_cb = music_access, .arg = (void *)4,
+      .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC },
+    { .uuid = BLE_UUID16_DECLARE(0x2a4d), .access_cb = music_access,
+      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
+      .descriptors = music_descriptors, .val_handle = &music_report_handle },
+    {0}
+};
+static const struct ble_gatt_svc_def music_services[] = {
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1812),
+      .characteristics = music_chars },
+    {0}
+};
+
+static void music_refresh(void)
+{
+    status.music_ready = status.music_mode && status.ble == RADIO_CONNECTED &&
+                         music_encrypted && music_subscribed;
+    changed();
+}
+static int music_notify(uint16_t handle, uint16_t usage)
+{
+    uint8_t bytes[] = {usage & 0xff, usage >> 8};
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(bytes, sizeof(bytes));
+    if (!om) return BLE_HS_ENOMEM;
+    return ble_gatts_notify_custom(handle, music_report_handle, om);
+}
+bool radio_music_send(uint16_t usage)
+{
+    if (usage != 0xb0 && usage != 0xb1 && usage != 0xb5 && usage != 0xb6 &&
+        usage != 0xe9 && usage != 0xea) return false;
+    enter();
+    if (!status.music_ready || music_release_pending) { leave(); return false; }
+    uint16_t handle = ble_handle;
+    music_release_pending = true;
+    music_release_at = esp_timer_get_time() + 60000;
+    leave();
+    int rc = music_notify(handle, usage);
+    if (rc) {
+        enter(); music_release_pending = false; leave();
+        ESP_LOGW("MODULINK_MUSIC", "Report failed: %d", rc);
+        return false;
+    }
+    ESP_LOGI("MODULINK_MUSIC", "Media usage sent: 0x%04x", (unsigned)usage);
+    return true;
+}
+static void music_tick(void)
+{
+    enter();
+    if (!music_release_pending || esp_timer_get_time() < music_release_at) {
+        leave(); return;
+    }
+    uint16_t handle = ble_handle;
+    bool ready = status.music_ready;
+    leave();
+    int rc = ready ? music_notify(handle, 0) : 0;
+    enter();
+    if (ble_handle == handle) {
+        music_release_pending = rc != 0 && status.music_ready;
+        music_release_at = esp_timer_get_time() + 60000;
+    }
+    leave();
 }
 
 static int ble_event(struct ble_gap_event *event, void *arg)
@@ -368,15 +477,54 @@ static int ble_event(struct ble_gap_event *event, void *arg)
             ble_state(RADIO_IDLE, status.ble_count ? "Select your BLE device" : "No BLE devices found");
         leave();
         return 0;
-    case BLE_GAP_EVENT_CONNECT:
+    case BLE_GAP_EVENT_CONNECT: {
         enter();
         if (event->connect.status == 0) {
             ble_handle = event->connect.conn_handle;
             ESP_LOGI("MODULINK_BLE", "Connected: handle=%u", (unsigned)ble_handle);
-            ble_state(RADIO_CONNECTED, "BLE link connected");
+            ble_state(RADIO_CONNECTED, status.music_mode ? "Pairing music remote" : "BLE link connected");
+            music_subscribed = music_encrypted = false;
+            music_release_pending = false;
+            music_refresh();
         } else {
             ble_handle = BLE_HS_CONN_HANDLE_NONE;
+            status.music_mode = false;
             ble_state(RADIO_ERROR, "BLE connect failed");
+        }
+        bool secure = status.music_mode && event->connect.status == 0;
+        leave();
+        if (secure) {
+            int rc = ble_gap_security_initiate(event->connect.conn_handle);
+            ESP_LOGI("MODULINK_MUSIC", "Security request: %d", rc);
+        }
+        return 0;
+    }
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        struct ble_gap_conn_desc desc;
+        bool encrypted = event->enc_change.status == 0 &&
+            ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0 && desc.sec_state.encrypted;
+        enter();
+        if (status.music_mode && ble_handle == event->enc_change.conn_handle) {
+            music_encrypted = encrypted;
+            music_refresh();
+        }
+        leave();
+        return 0;
+    }
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        enter();
+        if (status.music_mode && ble_handle == event->subscribe.conn_handle &&
+            event->subscribe.attr_handle == music_report_handle) {
+            music_subscribed = event->subscribe.cur_notify;
+            music_refresh();
+        }
+        leave();
+        return 0;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        enter();
+        if (status.music_mode && status.ble == RADIO_STARTING) {
+            status.music_mode = false;
+            ble_state(RADIO_IDLE, "Music advertising ended");
         }
         leave();
         return 0;
@@ -387,6 +535,9 @@ static int ble_event(struct ble_gap_event *event, void *arg)
         enter();
         ble_handle = BLE_HS_CONN_HANDLE_NONE;
         status.ble_name[0] = 0;
+        status.music_mode = false;
+        music_subscribed = music_encrypted = music_release_pending = false;
+        music_refresh();
         ble_state(RADIO_IDLE, "BLE disconnected");
         leave();
         return 0;
@@ -400,6 +551,9 @@ static void ble_reset(int reason)
     enter();
     ble_ready = false;
     ble_handle = BLE_HS_CONN_HANDLE_NONE;
+    status.music_mode = false;
+    music_subscribed = music_encrypted = music_release_pending = false;
+    music_refresh();
     ble_state(RADIO_ERROR, "BLE reset");
     leave();
 }
@@ -410,9 +564,10 @@ static void ble_sync(void)
     if (!rc) rc = ble_hs_id_infer_auto(0, &own_addr);
     enter();
     ble_ready = rc == 0;
+    bool pairing = status.music_mode;
     ble_state(ble_ready ? RADIO_IDLE : RADIO_ERROR, ble_ready ? "Ready to scan" : "BLE address failed");
     leave();
-    if (rc == 0) radio_ble_scan();
+    if (rc == 0) { if (pairing) music_advertise(); else radio_ble_scan(); }
 }
 
 static void ble_host(void *arg)
@@ -422,10 +577,34 @@ static void ble_host(void *arg)
     nimble_port_freertos_deinit();
 }
 
+static bool ble_start_host(void)
+{
+    if (!nvs_ok || nimble_port_init() != ESP_OK) return false;
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    ble_svc_gap_device_name_set("MODULINK Music");
+    int rc = ble_gatts_count_cfg(music_services);
+    if (!rc) rc = ble_gatts_add_svcs(music_services);
+    if (rc) { ESP_LOGE("MODULINK_MUSIC", "HID registration failed: %d", rc); nimble_port_deinit(); return false; }
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_store_config_init();
+    ble_hs_cfg.sync_cb = ble_sync;
+    ble_hs_cfg.reset_cb = ble_reset;
+    enter(); ble_initialized = true; leave();
+    nimble_port_freertos_init(ble_host);
+    return true;
+}
+
 void radio_ble_scan(void)
 {
     enter();
-    if (status.ble == RADIO_SCANNING || status.ble == RADIO_STARTING ||
+    if (status.music_mode || status.ble == RADIO_SCANNING || status.ble == RADIO_STARTING ||
         status.ble == RADIO_CONNECTING || status.ble == RADIO_CONNECTED) { leave(); return; }
     if (status.wifi == RADIO_CONNECTING) {
         ble_state(RADIO_ERROR, "Wi-Fi joining; retry BLE");
@@ -437,18 +616,9 @@ void radio_ble_scan(void)
     if (!initialized) {
         ble_state(RADIO_STARTING, "Starting BLE...");
         leave();
-        if (!nvs_ok || nimble_port_init() != ESP_OK) {
-            enter(); ble_state(RADIO_ERROR, "BLE init failed"); leave(); return;
+        if (!ble_start_host()) {
+            enter(); ble_state(RADIO_ERROR, "BLE init failed"); leave();
         }
-        // Android may discover our local attributes even when we initiate the link.
-        // Register the standard services before the NimBLE host starts.
-        ble_svc_gap_init();
-        ble_svc_gatt_init();
-        ESP_LOGI("MODULINK_BLE", "Local GAP/GATT services initialized");
-        ble_hs_cfg.sync_cb = ble_sync;
-        ble_hs_cfg.reset_cb = ble_reset;
-        enter(); ble_initialized = true; leave();
-        nimble_port_freertos_init(ble_host);
         return; // The host sync callback starts discovery.
     }
     if (!ble_ready) { leave(); return; }
@@ -490,4 +660,59 @@ void radio_ble_disconnect(void)
     leave();
     if (state == RADIO_CONNECTING) ble_gap_conn_cancel();
     else if (state == RADIO_CONNECTED) ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+static void music_advertise(void)
+{
+    enter();
+    if (!status.music_mode || !ble_ready) { if (!ble_ready) { status.music_mode = false; ble_state(RADIO_ERROR, "BLE not ready"); } leave(); return; }
+    ble_state(RADIO_STARTING, "Music pairing");
+    leave();
+    const char *name = "MODULINK Music";
+    ble_uuid16_t uuid = BLE_UUID16_INIT(0x1812);
+    struct ble_hs_adv_fields f = {0};
+    f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    f.uuids16 = &uuid; f.num_uuids16 = 1; f.uuids16_is_complete = 1;
+    f.appearance = 0x03c0; f.appearance_is_present = 1;
+    f.name = (const uint8_t *)name; f.name_len = strlen(name); f.name_is_complete = 1;
+    struct ble_gap_adv_params p = {0};
+    p.conn_mode = BLE_GAP_CONN_MODE_UND;
+    p.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    int rc = ble_gap_adv_set_fields(&f);
+    if (!rc) rc = ble_gap_adv_start(own_addr, NULL, 120000, &p, ble_event, NULL);
+    if (rc) {
+        enter(); status.music_mode = false; ble_state(RADIO_ERROR, "Music pairing failed"); leave();
+        ESP_LOGW("MODULINK_MUSIC", "Advertising failed: %d", rc);
+    }
+}
+void radio_music_pair(void)
+{
+    enter();
+    if (status.music_mode || status.wifi == RADIO_CONNECTING ||
+        status.ble == RADIO_SCANNING || status.ble == RADIO_STARTING ||
+        status.ble == RADIO_CONNECTING || status.ble == RADIO_CONNECTED) {
+        leave(); return;
+    }
+    status.music_mode = true;
+    bool initialized = ble_initialized;
+    ble_state(RADIO_STARTING, "Starting music BLE");
+    leave();
+    if (initialized) music_advertise();
+    else if (!ble_start_host()) {
+        enter(); status.music_mode = false; ble_state(RADIO_ERROR, "BLE init failed"); leave();
+    }
+}
+void radio_music_stop(void)
+{
+    enter();
+    if (!status.music_mode || !ble_ready) { leave(); return; }
+    uint16_t handle = ble_handle;
+    bool connected = status.ble == RADIO_CONNECTED;
+    bool starting = status.ble == RADIO_STARTING;
+    status.music_mode = false;
+    music_refresh();
+    if (!connected) ble_state(RADIO_IDLE, "Music stopped");
+    leave();
+    if (connected) ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    else if (starting && ble_gap_adv_active()) ble_gap_adv_stop();
 }

@@ -18,6 +18,7 @@ typedef struct {
 typedef struct {
     radio_state_t wifi, ble;
     bool wifi_on;
+    bool music_mode, music_ready;
     unsigned revision;
     int wifi_count, ble_count;
     radio_peer_t wifi_peers[RADIO_MAX_RESULTS];
@@ -36,3 +37,7 @@ void radio_wifi_disconnect(void);
 void radio_ble_scan(void);
 void radio_ble_connect(int index);
 void radio_ble_disconnect(void);
+
+void radio_music_pair(void);
+void radio_music_stop(void);
+bool radio_music_send(uint16_t usage);

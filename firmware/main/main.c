@@ -343,21 +343,21 @@ static void button_at(int x, int y, int w, int h, const char *label)
     draw_text(x + (w - (int)strlen(label)*6)/2, y + (h-7)/2, label, 1, C_BLUE);
 }
 
-/* Phase 1 command-only preview. A single table defines both the rendered
- * controls and their hit boxes. No radio connection or playback is simulated. */
+/* Explicit user taps send consumer-control HID reports. */
 typedef struct {
     int x, y, w, h;
     const char *label;
     const char *command;
+    uint16_t usage;
 } music_button_t;
 
 static const music_button_t music_buttons[] = {
-    {12, 108, 104, 40, "PREVIOUS", "PREVIOUS"},
-    {124, 108, 104, 40, "NEXT", "NEXT"},
-    {12, 156, 104, 40, "PLAY", "PLAY"},
-    {124, 156, 104, 40, "PAUSE", "PAUSE"},
-    {12, 204, 104, 40, "VOL DOWN", "VOLUME_DOWN"},
-    {124, 204, 104, 40, "VOL UP", "VOLUME_UP"},
+    {12, 108, 104, 40, "PREVIOUS", "PREVIOUS", 0xb6},
+    {124, 108, 104, 40, "NEXT", "NEXT", 0xb5},
+    {12, 156, 104, 40, "PLAY", "PLAY", 0xb0},
+    {124, 156, 104, 40, "PAUSE", "PAUSE", 0xb1},
+    {12, 204, 104, 40, "VOL DOWN", "VOLUME_DOWN", 0xea},
+    {124, 204, 104, 40, "VOL UP", "VOLUME_UP", 0xe9},
 };
 
 static void draw_music(void)
@@ -367,8 +367,8 @@ static void draw_music(void)
     button_at(12, 12, 56, 30, "BACK");
     draw_text(80, 19, "MUSIC", 2, C_DARK);
     rect(12, 51, 216, 1, C_BORDER);
-    center_text(62, "PHONE NOT CONNECTED", 1, C_MUTED);
-    center_text(81, "UI TEST - BLE NOT ENABLED", 1, C_MUTED);
+    center_text(57, radios.music_ready ? "PHONE CONNECTED" : radios.music_mode ? "PAIRING / SETUP" : "PHONE NOT CONNECTED", 1, radios.music_ready ? C_GREEN : C_MUTED);
+    button_at(12, 72, 216, 29, radios.music_mode ? "DISCONNECT" : "PAIR PHONE");
     for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
         const music_button_t *b = &music_buttons[i];
         button_at(b->x, b->y, b->w, b->h, b->label);
@@ -696,11 +696,16 @@ static void handle_tap(int x, int y)
             redraw();
             return;
         }
+        if (hit(x,y,12,72,216,29)) {
+            if (radios.music_mode) radio_music_stop(); else radio_music_pair();
+            radio_snapshot(&radios);
+            music_last_command = NULL;
+            redraw(); return;
+        }
         for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
             const music_button_t *b = &music_buttons[i];
             if (hit(x,y,b->x,b->y,b->w,b->h)) {
-                music_last_command = b->command;
-                ESP_LOGI("MODULINK_MUSIC", "UI test command: %s (not transmitted)", b->command);
+                music_last_command = radio_music_send(b->usage) ? b->command : "NOT READY";
                 redraw();
                 return;
             }
