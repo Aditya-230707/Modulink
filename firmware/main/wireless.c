@@ -378,6 +378,9 @@ static int ble_event(struct ble_gap_event *event, void *arg)
         leave();
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGW("MODULINK_BLE", "Disconnected: reason=0x%X (%d)",
+                 (unsigned int)event->disconnect.reason,
+                 event->disconnect.reason);
         enter();
         ble_handle = BLE_HS_CONN_HANDLE_NONE;
         status.ble_name[0] = 0;
