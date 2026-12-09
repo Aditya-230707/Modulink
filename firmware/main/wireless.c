@@ -14,6 +14,8 @@
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
 
 static radio_snapshot_t status;
 static SemaphoreHandle_t lock;
@@ -370,6 +372,7 @@ static int ble_event(struct ble_gap_event *event, void *arg)
         enter();
         if (event->connect.status == 0) {
             ble_handle = event->connect.conn_handle;
+            ESP_LOGI("MODULINK_BLE", "Connected: handle=%u", (unsigned)ble_handle);
             ble_state(RADIO_CONNECTED, "BLE link connected");
         } else {
             ble_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -437,6 +440,11 @@ void radio_ble_scan(void)
         if (!nvs_ok || nimble_port_init() != ESP_OK) {
             enter(); ble_state(RADIO_ERROR, "BLE init failed"); leave(); return;
         }
+        // Android may discover our local attributes even when we initiate the link.
+        // Register the standard services before the NimBLE host starts.
+        ble_svc_gap_init();
+        ble_svc_gatt_init();
+        ESP_LOGI("MODULINK_BLE", "Local GAP/GATT services initialized");
         ble_hs_cfg.sync_cb = ble_sync;
         ble_hs_cfg.reset_cb = ble_reset;
         enter(); ble_initialized = true; leave();
