@@ -368,7 +368,7 @@ static void draw_music(void)
     draw_text(80, 19, "MUSIC", 2, C_DARK);
     rect(12, 51, 216, 1, C_BORDER);
     center_text(57, radios.music_ready ? "PHONE CONNECTED" : radios.music_mode ? "PAIRING / SETUP" : "PHONE NOT CONNECTED", 1, radios.music_ready ? C_GREEN : C_MUTED);
-    button_at(12, 72, 216, 29, radios.music_mode ? "DISCONNECT" : "PAIR PHONE");
+    button_at(12, 72, 216, 29, radios.music_mode ? (radios.ble == RADIO_CONNECTED ? "DISCONNECT" : "CANCEL PAIRING") : "PAIR PHONE");
     for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
         const music_button_t *b = &music_buttons[i];
         button_at(b->x, b->y, b->w, b->h, b->label);
@@ -433,7 +433,9 @@ static void draw_radio_list(bool wifi)
     int count = wifi ? radios.wifi_count : radios.ble_count;
     radio_header(wifi ? "WI-FI" : "BLE");
     if (wifi) button_at(12, 61, 68, 30, radios.wifi_on ? "TURN OFF" : "TURN ON");
-    if (state == RADIO_CONNECTED || state == RADIO_CONNECTING)
+    if (!wifi && radios.music_mode)
+        button_at(12, 61, 216, 30, state == RADIO_CONNECTED ? "DISCONNECT MUSIC" : "CANCEL MUSIC PAIR");
+    else if (state == RADIO_CONNECTED || state == RADIO_CONNECTING)
         button_at(wifi ? 88 : 12, 61, wifi ? 140 : 216, 30, "DISCONNECT");
     else
         button_at(wifi ? 88 : 12, 61, wifi ? 140 : 216, 30,
@@ -447,7 +449,7 @@ static void draw_radio_list(bool wifi)
         else if (!wifi) draw_text(22, 176, "BLE LINK ONLY", 1, C_MUTED);
         return;
     }
-    if ((wifi && !radios.wifi_on) || state == RADIO_SCANNING || state == RADIO_STARTING) return;
+    if ((!wifi && radios.music_mode) || (wifi && !radios.wifi_on) || state == RADIO_SCANNING || state == RADIO_STARTING) return;
     int max_page = count ? (count-1)/3 : 0;
     if (list_page > max_page) list_page = max_page;
     for (int row = 0; row < 3; row++) {
@@ -655,7 +657,10 @@ static void handle_tap(int x, int y)
         if (hit(x,y,12,12,56,30)) current_page = PAGE_WIRELESS;
         else if (wifi && hit(x,y,12,61,68,30)) radio_wifi_toggle();
         else if (hit(x,y,wifi ? 88 : 12,61,wifi ? 140 : 216,30)) {
-            if (s == RADIO_CONNECTED || s == RADIO_CONNECTING) {
+            if (!wifi && radios.music_mode) {
+                radio_music_stop();
+                radio_snapshot(&radios);
+            } else if (s == RADIO_CONNECTED || s == RADIO_CONNECTING) {
                 if (wifi) radio_wifi_disconnect(); else radio_ble_disconnect();
             } else {
                 list_page = 0;

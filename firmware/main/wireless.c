@@ -639,7 +639,7 @@ void radio_ble_connect(int index)
             ble_state(RADIO_ERROR, "Wi-Fi joining; retry BLE");
         leave(); return;
     }
-    if (!ble_ready || (status.ble != RADIO_IDLE && status.ble != RADIO_ERROR) ||
+    if (status.music_mode || !ble_ready || (status.ble != RADIO_IDLE && status.ble != RADIO_ERROR) ||
         index < 0 || index >= status.ble_count || !status.ble_peers[index].available) {
         leave(); return;
     }
@@ -714,5 +714,8 @@ void radio_music_stop(void)
     if (!connected) ble_state(RADIO_IDLE, "Music stopped");
     leave();
     if (connected) ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
-    else if (starting && ble_gap_adv_active()) ble_gap_adv_stop();
+    else if (starting && ble_gap_adv_active()) {
+        int rc = ble_gap_adv_stop();
+        ESP_LOGI("MODULINK_MUSIC", "Cancel pairing advertising: %d", rc);
+    }
 }
