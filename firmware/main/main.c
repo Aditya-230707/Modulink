@@ -19,7 +19,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 
-/* Modulink v0.7: white touch launcher, module manager and live radio controls. */
+/* Modulink v0.8: white touch launcher, module manager and live radio controls. */
 #define LCD_W 240
 #define LCD_H 280
 #define LCD_MOSI 7
@@ -57,8 +57,9 @@ static bool show_password; /* Hidden by default; user can toggle visibility. */
 static bool password_too_short;
 static char password[64];
 static size_t password_len;
-enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8 };
-static int current_page = -1; /* -1 = home, 0..5 = app pages */
+enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8, PAGE_MUSIC = 9 };
+static int current_page = -1; /* -1 = home, 0..5 = app tiles, others = subpages */
+static const char *music_last_command = NULL;
 static const char *app_names[] = {
     "CAMERA", "AUDIO", "MODULES", "SENSORS", "WIRELESS", "SETTINGS"
 };
@@ -181,11 +182,13 @@ static void draw_home(void)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.7", 1, C_MUTED);
+    draw_text(169, 17, "V0.8", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
 
     draw_text(13, 49, "HOME", 2, C_DARK);
-    draw_text(13, 71, "YOUR MODULAR DEVICE", 1, C_MUTED);
+    draw_text(13, 71, "MODULAR DEVICE", 1, C_MUTED);
+    card(146, 46, 82, 36);
+    draw_text(172, 60, "MUSIC", 1, C_BLUE);
 
     app_tile(12, 91, "CAMERA", "C");
     app_tile(124, 91, "AUDIO", "A");
@@ -218,7 +221,7 @@ static void draw_page(int page)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.7", 1, C_MUTED);
+    draw_text(169, 17, "V0.8", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
     card(12, 48, 66, 30);
     draw_text(23, 59, "BACK", 1, C_BLUE);
@@ -288,7 +291,7 @@ static void draw_page(int page)
     if (page == 5) {
         draw_text(12, 142, "DEVICE SETTINGS", 1, C_MUTED);
         card(12, 164, 216, 49);
-        draw_text(22, 174, "MODULINK V0.7", 1, C_DARK);
+        draw_text(22, 174, "MODULINK V0.8", 1, C_DARK);
         draw_text(22, 193, "ESP32 S3", 1, C_MUTED);
     } else {
         draw_text(12, 145, "COMING SOON", 1, C_MUTED);
@@ -340,6 +343,41 @@ static void button_at(int x, int y, int w, int h, const char *label)
 {
     card(x, y, w, h);
     draw_text(x + (w - (int)strlen(label)*6)/2, y + (h-7)/2, label, 1, C_BLUE);
+}
+
+/* Phase 1 command-only preview. A single table defines both the rendered
+ * controls and their hit boxes. No radio connection or playback is simulated. */
+typedef struct {
+    int x, y, w, h;
+    const char *label;
+    const char *command;
+} music_button_t;
+
+static const music_button_t music_buttons[] = {
+    {12, 108, 104, 40, "PREVIOUS", "PREVIOUS"},
+    {124, 108, 104, 40, "NEXT", "NEXT"},
+    {12, 156, 104, 40, "PLAY", "PLAY"},
+    {124, 156, 104, 40, "PAUSE", "PAUSE"},
+    {12, 204, 104, 40, "VOL DOWN", "VOLUME_DOWN"},
+    {124, 204, 104, 40, "VOL UP", "VOLUME_UP"},
+};
+
+static void draw_music(void)
+{
+    rect(0, 0, LCD_W, LCD_H, C_BG);
+    rect(0, 0, LCD_W, 4, C_BLUE);
+    button_at(12, 12, 56, 30, "BACK");
+    draw_text(80, 19, "MUSIC", 2, C_DARK);
+    rect(12, 51, 216, 1, C_BORDER);
+    center_text(62, "PHONE NOT CONNECTED", 1, C_MUTED);
+    center_text(81, "UI TEST - BLE NOT ENABLED", 1, C_MUTED);
+    for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
+        const music_button_t *b = &music_buttons[i];
+        button_at(b->x, b->y, b->w, b->h, b->label);
+    }
+    char msg[32];
+    snprintf(msg, sizeof(msg), "LAST: %s", music_last_command ? music_last_command : "NONE");
+    center_text(257, msg, 1, C_DARK);
 }
 
 static void short_text(int x, int y, const char *s, size_t max, uint16_t color)
@@ -561,6 +599,7 @@ static void redraw(void)
     else if (current_page == PAGE_WIFI) draw_radio_list(true);
     else if (current_page == PAGE_BLE) draw_radio_list(false);
     else if (current_page == PAGE_PASSWORD) draw_password();
+    else if (current_page == PAGE_MUSIC) draw_music();
     else draw_page(current_page);
     rendered_revision = radios.revision;
     rendered_module_revision = module.revision;
@@ -652,6 +691,30 @@ static void handle_tap(int x, int y)
         else if (hit(x,y,12,155,216,77)) { current_page = PAGE_BLE; list_page = 0; }
         redraw(); return;
     }
+    if (current_page == PAGE_MUSIC) {
+        if (hit(x,y,12,12,56,30)) {
+            current_page = PAGE_HOME;
+            music_last_command = NULL;
+            redraw();
+            return;
+        }
+        for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
+            const music_button_t *b = &music_buttons[i];
+            if (hit(x,y,b->x,b->y,b->w,b->h)) {
+                music_last_command = b->command;
+                ESP_LOGI("MODULINK_MUSIC", "UI test command: %s (not transmitted)", b->command);
+                redraw();
+                return;
+            }
+        }
+        return;
+    }
+    if (current_page == PAGE_HOME && hit(x,y,146,46,82,36)) {
+        music_last_command = NULL;
+        current_page = PAGE_MUSIC;
+        redraw();
+        return;
+    }
     if (current_page >= 0) {
         if (hit(x,y,12,48,66,30)) {
             if (current_page == 1) audio_stop();
@@ -727,7 +790,7 @@ static void lcd_init(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.7");
+    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.8");
     lcd_init();
     camera_link_init();
     radio_init();
