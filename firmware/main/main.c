@@ -57,11 +57,11 @@ static bool show_password; /* Hidden by default; user can toggle visibility. */
 static bool password_too_short;
 static char password[64];
 static size_t password_len;
-enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8, PAGE_MUSIC = 9 };
+enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8, PAGE_MUSIC = 3 };
 static int current_page = -1; /* -1 = home, 0..5 = app tiles, others = subpages */
 static const char *music_last_command = NULL;
 static const char *app_names[] = {
-    "CAMERA", "AUDIO", "MODULES", "SENSORS", "WIRELESS", "SETTINGS"
+    "CAMERA", "AUDIO", "MODULES", "MUSIC", "WIRELESS", "SETTINGS"
 };
 
 static uint16_t swap16(uint16_t c) { return (uint16_t)((c << 8) | (c >> 8)); }
@@ -186,14 +186,12 @@ static void draw_home(void)
     rect(12, 37, 216, 1, C_BORDER);
 
     draw_text(13, 49, "HOME", 2, C_DARK);
-    draw_text(13, 71, "MODULAR DEVICE", 1, C_MUTED);
-    card(146, 46, 82, 36);
-    draw_text(172, 60, "MUSIC", 1, C_BLUE);
+    draw_text(13, 71, "YOUR MODULAR DEVICE", 1, C_MUTED);
 
     app_tile(12, 91, "CAMERA", "C");
     app_tile(124, 91, "AUDIO", "A");
     app_tile(12, 146, "MODULES", "M");
-    app_tile(124, 146, "SENSORS", "S");
+    app_tile(124, 146, "MUSIC", "M");
     app_tile(12, 201, "WIRELESS", "W");
     app_tile(124, 201, "SETTINGS", "T");
 
@@ -709,12 +707,6 @@ static void handle_tap(int x, int y)
         }
         return;
     }
-    if (current_page == PAGE_HOME && hit(x,y,146,46,82,36)) {
-        music_last_command = NULL;
-        current_page = PAGE_MUSIC;
-        redraw();
-        return;
-    }
     if (current_page >= 0) {
         if (hit(x,y,12,48,66,30)) {
             if (current_page == 1) audio_stop();
@@ -733,6 +725,7 @@ static void handle_tap(int x, int y)
                            (y >= 201 && y < 250 ? 2 : -1));
     if (col < 0 || row < 0) return;
     current_page = row*2 + col;
+    if (current_page == PAGE_MUSIC) music_last_command = NULL;
     redraw();
 }
 
