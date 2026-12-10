@@ -6,6 +6,9 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "wireless.h"
+#include "modules.h"
+#include "camera_link.h"
+#include "audio_meter.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -16,7 +19,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 
-/* Modulink v0.4: white touch launcher and live radio controls. */
+/* Modulink v0.7: white touch launcher, module manager and live radio controls. */
 #define LCD_W 240
 #define LCD_H 280
 #define LCD_MOSI 7
@@ -46,7 +49,9 @@ static uint16_t *frame;
 static uint16_t *strip;
 static SemaphoreHandle_t lcd_done;
 static radio_snapshot_t radios;
-static unsigned rendered_revision;
+static unsigned rendered_revision, rendered_module_revision;
+static module_snapshot_t module;
+static unsigned rendered_camera_revision, rendered_audio_revision;
 static int list_page, selected_wifi = -1, keyboard_mode;
 static bool show_password; /* Hidden by default; user can toggle visibility. */
 static bool password_too_short;
@@ -176,7 +181,7 @@ static void draw_home(void)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.4", 1, C_MUTED);
+    draw_text(169, 17, "V0.7", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
 
     draw_text(13, 49, "HOME", 2, C_DARK);
@@ -213,16 +218,77 @@ static void draw_page(int page)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     draw_text(12, 14, "MODULINK", 2, C_DARK);
-    draw_text(169, 17, "V0.4", 1, C_MUTED);
+    draw_text(169, 17, "V0.7", 1, C_MUTED);
     rect(12, 37, 216, 1, C_BORDER);
     card(12, 48, 66, 30);
     draw_text(23, 59, "BACK", 1, C_BLUE);
+    if (page == 0) {
+        camera_link_state_t state = camera_link_state();
+        const char *status = state == CAMERA_LINK_READY ? "CONNECTED" :
+                             state == CAMERA_LINK_SENSOR_ERROR ? "SENSOR ERROR" :
+                             state == CAMERA_LINK_DISABLED ? "USB CONSOLE NEEDED" :
+                             state == CAMERA_LINK_UART_ERROR ? "UART ERROR" :
+                             state == CAMERA_LINK_CAPTURING ? "CAPTURING" :
+                             state == CAMERA_LINK_RECEIVING ? "RECEIVING" :
+                             state == CAMERA_LINK_PHOTO_READY ? "PHOTO READY" :
+                             state == CAMERA_LINK_CAPTURE_ERROR ? "CAPTURE FAILED" :
+                             "WAITING FOR CAMERA";
+        draw_text(88, 59, status, 1, camera_link_can_capture() ? C_GREEN : C_MUTED);
+        card(18, 80, 204, 154);
+        unsigned w, h;
+        const uint16_t *photo = camera_link_photo(&w, &h);
+        if (photo && w && h) {
+            /* Aspect-fit into 200x150; pixel() handles LCD byte order. */
+            unsigned dw = 200, dh = h * dw / w;
+            if (dh > 150) { dh = 150; dw = w * dh / h; }
+            int left = (LCD_W - (int)dw) / 2;
+            int top = 82 + (150 - (int)dh) / 2;
+            for (unsigned y = 0; y < dh; ++y)
+                for (unsigned x = 0; x < dw; ++x)
+                    pixel(left + x, top + y, photo[(y * h / dh) * w + x * w / dw]);
+        } else if (state == CAMERA_LINK_RECEIVING) {
+            char msg[32];
+            snprintf(msg, sizeof(msg), "RECEIVING %u%%", camera_link_progress());
+            center_text(143, msg, 1, C_DARK);
+            rect(35, 164, 170, 8, C_BORDER);
+            rect(35, 164, 170 * camera_link_progress() / 100, 8, C_BLUE);
+        } else {
+            center_text(145, state == CAMERA_LINK_CAPTURING ? "TAKING PHOTO" :
+                         state == CAMERA_LINK_CAPTURE_ERROR ? "TRY CAPTURE AGAIN" :
+                         "NO PHOTO", 1, C_MUTED);
+        }
+        card(18, 240, 204, 32);
+        center_text(252, camera_link_can_capture() ? "CAPTURE PHOTO" : "PLEASE WAIT",
+                    1, camera_link_can_capture() ? C_BLUE : C_MUTED);
+        return;
+    }
+    if (page == 1) {
+        audio_snapshot_t mic = audio_snapshot();
+        draw_text(88, 59, mic.error ? "I2S ERROR" : mic.running ? "MIC ACTIVE" : "MIC STOPPED",
+                  1, mic.running ? C_GREEN : C_MUTED);
+        card(18, 85, 204, 148);
+        center_text(96, "INMP441 SOUND METER", 1, C_DARK);
+        char value[24];
+        if (mic.running && mic.has_signal) {
+            snprintf(value, sizeof(value), "%d DBFS", mic.dbfs);
+            center_text(122, value, 2, C_DARK);
+        } else {
+            center_text(122, mic.running ? "NO SIGNAL" : "READY TO START", 1, C_MUTED);
+        }
+        rect(30, 158, 180, 18, C_BORDER);
+        rect(30, 158, 180 * mic.level / 100, 18, C_GREEN);
+        center_text(185, "RELATIVE LEVEL", 1, C_MUTED);
+        center_text(207, "LOCAL ONLY - NO RECORDING", 1, C_MUTED);
+        card(18, 240, 204, 32);
+        center_text(252, mic.running ? "STOP MIC" : "START MIC", 1, C_BLUE);
+        return;
+    }
     draw_text(12, 95, app_names[page], 2, C_DARK);
     rect(12, 123, 216, 1, C_BORDER);
     if (page == 5) {
         draw_text(12, 142, "DEVICE SETTINGS", 1, C_MUTED);
         card(12, 164, 216, 49);
-        draw_text(22, 174, "MODULINK V0.4", 1, C_DARK);
+        draw_text(22, 174, "MODULINK V0.7", 1, C_DARK);
         draw_text(22, 193, "ESP32 S3", 1, C_MUTED);
     } else {
         draw_text(12, 145, "COMING SOON", 1, C_MUTED);
@@ -458,16 +524,48 @@ static void draw_password(void)
     button_at(122, 248, 108, 26, "JOIN");
 }
 
+static void draw_modules(void)
+{
+    radio_header("MODULES");
+    card(12, 66, 216, 99);
+    draw_text(22, 77, "EXPANSION BUS", 1, C_MUTED);
+    draw_text(22, 94, module.expander_ready ? "MCP23017 READY" : "NOT DETECTED", 2,
+              module.expander_ready ? C_GREEN : C_MUTED);
+    draw_text(22, 122, "I2C 0x20 / 3.3V", 1, C_MUTED);
+    short_text(22, 142, !module.expander_ready ? "Check expansion wiring" :
+               !module.stable ? "Reading module ID..." : modules_name(module.id),
+               32, module.stable ? C_BLUE : C_MUTED);
+    if (module.expander_ready && module.stable) {
+        if (module.id == MODULE_LED) {
+            button_at(12, 184, 216, 47, module.led_on ? "LED ON - TAP TO TURN OFF" : "LED OFF - TAP TO TURN ON");
+        } else if (module.id == MODULE_BUTTON) {
+            card(12, 184, 216, 47);
+            center_text(201, module.button_pressed ? "PRESSED" : "RELEASED", 2, C_GREEN);
+        } else {
+            center_text(192, module.id == MODULE_NONE ? "NO MODULE ATTACHED" :
+                        module.id == MODULE_UNKNOWN ? "UNRECOGNIZED ID" :
+                        module.id == MODULE_MIC ? "MIC ID - OPEN AUDIO" :
+                        "ID OK - DRIVER PENDING", 1, C_MUTED);
+        }
+    }
+    center_text(253, "POWER OFF TO SWAP", 1, C_MUTED);
+}
+
 static void redraw(void)
 {
     radio_snapshot(&radios);
+    module = modules_snapshot();
     if (current_page == PAGE_HOME) draw_home();
+    else if (current_page == 2) draw_modules();
     else if (current_page == PAGE_WIRELESS) draw_wireless();
     else if (current_page == PAGE_WIFI) draw_radio_list(true);
     else if (current_page == PAGE_BLE) draw_radio_list(false);
     else if (current_page == PAGE_PASSWORD) draw_password();
     else draw_page(current_page);
     rendered_revision = radios.revision;
+    rendered_module_revision = module.revision;
+    rendered_camera_revision = camera_link_revision();
+    rendered_audio_revision = audio_snapshot().revision;
     flush_screen();
 }
 
@@ -543,6 +641,11 @@ static void handle_tap(int x, int y)
         }
         redraw(); return;
     }
+    if (current_page == 2) {
+        if (hit(x,y,12,12,56,30)) current_page = PAGE_HOME;
+        else if (hit(x,y,12,184,216,47)) modules_toggle_led();
+        redraw(); return;
+    }
     if (current_page == PAGE_WIRELESS) {
         if (hit(x,y,12,12,56,30)) current_page = PAGE_HOME;
         else if (hit(x,y,12,67,216,77)) { current_page = PAGE_WIFI; list_page = 0; }
@@ -550,7 +653,15 @@ static void handle_tap(int x, int y)
         redraw(); return;
     }
     if (current_page >= 0) {
-        if (hit(x,y,12,48,66,30)) { current_page = PAGE_HOME; redraw(); }
+        if (hit(x,y,12,48,66,30)) {
+            if (current_page == 1) audio_stop();
+            current_page = PAGE_HOME; redraw();
+        } else if (current_page == 1 && hit(x,y,18,240,204,32)) {
+            if (audio_snapshot().running) audio_stop(); else audio_start();
+            redraw();
+        }
+        else if (current_page == 0 && hit(x,y,18,240,204,32) && camera_link_capture())
+            redraw();
         return;
     }
     if (x < 12 || x >= 228 || y < 91 || y >= 250) return;
@@ -616,8 +727,9 @@ static void lcd_init(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.4");
+    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.7");
     lcd_init();
+    camera_link_init();
     radio_init();
     radio_snapshot(&radios);
     frame = heap_caps_malloc(LCD_W * LCD_H * sizeof(uint16_t),
@@ -644,9 +756,17 @@ void app_main(void)
         bool pressed = touch_read(&x, &y);
         if (pressed && !was_pressed) handle_tap(x, y);
         was_pressed = pressed;
+        camera_link_tick();
+        audio_tick();
         radio_tick();
+        modules_poll();
         radio_snapshot(&radios);
-        if (radios.revision != rendered_revision && current_page != PAGE_PASSWORD) redraw();
+        module = modules_snapshot();
+        if (current_page != PAGE_PASSWORD &&
+            (radios.revision != rendered_revision ||
+             (current_page == 2 && module.revision != rendered_module_revision) ||
+             (current_page == 0 && camera_link_revision() != rendered_camera_revision) ||
+             (current_page == 1 && audio_snapshot().revision != rendered_audio_revision))) redraw();
         vTaskDelay(pdMS_TO_TICKS(35));
     }
 }

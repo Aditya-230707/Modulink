@@ -1,0 +1,16 @@
+# RHYX M21-45 is commonly associated with the GC2145 sensor family.
+# Keep GC2145 support enabled in the Espressif camera component.
+CONFIG_GC2145_SUPPORT=y
+
+# Use the legacy SCCB I2C backend for the ESP-IDF 5.5.6 bring-up test.
+# This avoids the newer I2C master backend while investigating SCCB write timeouts.
+CONFIG_SCCB_HARDWARE_I2C_DRIVER_LEGACY=y
+CONFIG_SCCB_CLK_FREQ=100000
+
+# Verified ESP32-CAM prototype: 4MB flash, PSRAM at 40MHz, malloc integration.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_BOOT_INIT=y
+CONFIG_SPIRAM_SPEED_40M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
