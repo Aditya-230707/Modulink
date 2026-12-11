@@ -1,0 +1,66 @@
+# MODULINK v1.0 — Reactive robot UI (experimental)
+
+Based on feature/modulink-v09-auto-detect. The camera companion, UART protocol,
+microphone driver, radio stack, MCP23017 manager and ESP-IDF configurations are
+unchanged. The controller's boot screen is now a small animated robot face.
+
+## Interaction
+- Idle: randomized blinking, squint and glance expressions; no animation delay
+  blocks the UI task. The face uses the existing LCD framebuffer.
+- A recognized stable ID starts an 850 ms wide-eyed reaction, then opens:
+  001 Camera; 010 Speaker; 011 Microphone; 100 LED; 101 Button.
+- The existing MCP manager requires three matching readings (250 ms polling).
+  ID != physical peripheral readiness. Camera UART handshake and mic status
+  remain independent. No automatic capture or wireless pairing is performed.
+- Back returns to the face; the same ID is consumed once. A stable NONE or
+  different ID rearms detection; transient instability cancels the reaction
+  without repeatedly opening a page. Detection while another page is open
+  does not interrupt that page, including Wi-Fi password entry.
+- Hold the idle face for 3 seconds to open Controls (progress bar at bottom).
+  Release or drag cancels. A short tap on the idle footer is a fallback.
+  Controls contains Wi-Fi, Bluetooth LE, Speaker, Diagnostics/manual apps.
+- Diagnostics reports MCP23017, ID, camera capture availability, mic running
+  state, and free internal RAM/PSRAM. Manually open Camera, Mic or Module
+  test if the ID hardware is not attached. Back returns to Home from those apps.
+- Automatically opened microphone starts on app entry and stops on Back or
+  ID loss. Manual mic can also be controlled using START/STOP.
+- Speaker uses the existing BLE HID media remote: pair MODULINK with Android,
+  pair the speaker with Android separately. Android streams the audio; the
+  ESP32-S3 lacks Bluetooth Classic A2DP. Phone HID connected does not prove
+  the speaker is connected. No new direct audio streaming support is added.
+
+## Safe hardware acceptance tests
+**Power off both boards before changing ID straps or module wiring. No hot swap.**
+1. With no module ID (111), boot. Check the face, wait for expressions.
+2. Hold center for 3 seconds. Controls should open once; check Back. Try
+   a short touch, a drag, and the footer tap fallback.
+3. With power off, select each ID in turn using the existing v0.9 wiring:
+   camera 001 = GPA2/GPA1 to GND, speaker 010 = GPA2/GPA0,
+   mic 011 = GPA2, LED 100 = GPA1/GPA0, button 101 = GPA1.
+   The other ID inputs remain unconnected, with MCP pull-ups. Recheck
+   all wiring against docs/auto-module-detection-v09.md before powering on.
+4. Boot; eyes widen, then the selected module page opens. Back must not
+   reopen the same ID. The camera still needs its UART handshake; take a photo.
+   For mic, check talking changes the meter. For LED/button test the controls.
+5. From Controls, use Wi-Fi scan and BLE scan. Test Speaker with your
+   Android phone and a paired Bluetooth speaker; test media commands.
+6. Reboot with no module; verify face and manual diagnostic entry. If any
+   critical test fails, reflash your verified v0.9 or v0.8 controller build.
+
+## Build and host tests
+On Windows in the ESP-IDF 5.5.6 terminal, from firmware:
+```powershell
+idf.py build
+idf.py -p COM7 flash monitor
+```
+Use the real Waveshare ESP32-S3 COM port, not the ESP32-CAM port.
+
+On a host with GCC (from repo root):
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I firmware/main tests/test_reactive_ui.c -o /tmp/reactive_ui_test
+/tmp/reactive_ui_test
+```
+The host test checks stable module selection, delay, hold cancellation,
+one-shot dispatch, loss/recovery and non-interruption. This is not a full
+ESP-IDF build or hardware test; validate against the actual display and
+touchscreen before using in a demo.
