@@ -8,6 +8,11 @@
 #define HOLD_MOVE_PX 18
 
 #define UI_EXPANDER ((module_id_t)9) /* UI target only; not an ID strap */
+#define UI_MIC_SIGNAL ((module_id_t)10) /* Signal heuristic, not an ID strap */
+#define MIC_PROBE_US 2200000LL
+#define MIC_PROBE_MIN_DBFS (-75)
+#define MIC_PROBE_MAX_DBFS (-3)
+#define MIC_PROBE_WINDOWS 3
 
 typedef struct {
     module_id_t pending;
@@ -22,7 +27,18 @@ static inline bool recognized_module(module_id_t id)
 
 static inline bool recognized_target(module_id_t id)
 {
-    return recognized_module(id) || id == UI_EXPANDER;
+    return recognized_module(id) || id == UI_EXPANDER || id == UI_MIC_SIGNAL;
+}
+
+/* Require several independent meter updates; the unconnected SD pulldown
+ * should yield zero variance. This is signal evidence, not silicon identity. */
+static inline bool mic_probe_sample(unsigned *hits, bool changing, int dbfs)
+{
+    if (!changing || dbfs < MIC_PROBE_MIN_DBFS || dbfs > MIC_PROBE_MAX_DBFS)
+        *hits = 0;
+    else if (*hits < MIC_PROBE_WINDOWS)
+        ++*hits;
+    return *hits >= MIC_PROBE_WINDOWS;
 }
 
 typedef struct {

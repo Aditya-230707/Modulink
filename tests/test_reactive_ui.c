@@ -54,6 +54,19 @@ int main(void)
     assert(connection_observe(&c, m, false, 15000000) == MODULE_NONE);
     assert(connection_observe(&c, m, false, 16000000) == MODULE_NONE);
 
+    unsigned mic_hits = 0;
+    for (int i = 0; i < 20; ++i)
+        assert(!mic_probe_sample(&mic_hits, false, -90));
+    assert(!mic_probe_sample(&mic_hits, true, -45));
+    assert(!mic_probe_sample(&mic_hits, true, -80)); /* reset */
+    assert(!mic_probe_sample(&mic_hits, true, -45));
+    assert(!mic_probe_sample(&mic_hits, true, -12));
+    assert(mic_probe_sample(&mic_hits, true, -45));
+    assert(!mic_probe_sample(&mic_hits, true, 0)); /* clipping/noise */
+    reaction_begin(&r, UI_MIC_SIGNAL, 17000000);
+    assert(reaction_dispatch(&r, true, false, 18000000) == UI_MIC_SIGNAL);
+    assert(reaction_dispatch(&r, true, false, 19000000) == MODULE_NONE);
+
     hold_t h = {0};
     assert(!hold_update(&h, true, true, 120, 100, 0));
     assert(!hold_update(&h, true, true, 125, 105, HOLD_US-1));

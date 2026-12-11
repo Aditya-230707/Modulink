@@ -12,8 +12,14 @@ unchanged. The controller's boot screen is now a small animated robot face.
   No ID straps are required for these two devices. A known stable ID opens:
   001 Camera; 010 Speaker; 011 Microphone; 100 LED; 101 Button.
 - The existing MCP manager requires three matching readings (250 ms polling).
-  ID != physical peripheral readiness. Microphone presence still requires an
-  ID strap. Camera connection is based on CAMERA_READY, not capture state.
+  ID != physical peripheral readiness. Camera connection is based on CAMERA_READY,
+  not capture state. An INMP441 wired directly to GPIO17/18/2 can also be
+  detected by a one-time, bounded local I2S meter probe (three valid windows
+  between -75 and -3 dBFS); no MCP ID is required for that heuristic. The face
+  indicates MIC CHECK during the probe. No recording is stored or sent.
+  Camera and explicit IDs take priority. Direct I2S has no identity or reliable
+  disconnect handshake, so no automatic unplug detection is claimed. Back
+  stops the meter and the probe does not repeat until reboot.
   If both boot together the camera may promote an auto-opened expansion page.
   No automatic capture or wireless pairing is performed.
 - Back returns to the face; the same ID is consumed once. A stable NONE or
@@ -38,6 +44,9 @@ unchanged. The controller's boot screen is now a small animated robot face.
 1. With neither MCP nor camera connected, boot. Check the face, wait for expressions.
    With power off, connect only MCP (111); reboot and expect I2C Expansion.
    Repeat with only the UART camera connected and expect Camera after READY.
+   With power off, connect just the six INMP441 wires and reboot; speak normally
+   during MIC CHECK. Expect a reaction and Audio page. Press Back; the page
+   should not reopen. Repeat with microphone absent; no false detection.
 2. Hold center for 3 seconds. Controls should open once; check Back. Try
    a short touch, a drag, and the footer tap fallback.
 3. With power off, select each ID in turn using the existing v0.9 wiring:

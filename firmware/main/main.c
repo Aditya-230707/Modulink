@@ -54,11 +54,15 @@ static radio_snapshot_t radios;
 static unsigned rendered_revision, rendered_module_revision;
 static module_snapshot_t module;
 static bool auto_mic_started = false;
+static bool mic_probe_attempted, mic_probe_active, mic_probe_detected;
+static unsigned mic_probe_hits, mic_probe_revision;
+static int64_t mic_probe_deadline;
 static reaction_t reaction = { .pending = MODULE_NONE };
 static connection_events_t connections = { .last_stable = MODULE_NONE };
 static const char *target_name(module_id_t id)
 {
-    return id == UI_EXPANDER ? "I2C EXPANSION" : modules_name(id);
+    return id == UI_EXPANDER ? "I2C EXPANSION" :
+           id == UI_MIC_SIGNAL ? "MICROPHONE" : modules_name(id);
 }
 static hold_t face_hold;
 static int auto_opened_page = -1;
@@ -297,7 +301,8 @@ static void draw_home(void)
     else if (mood == FACE_ERROR)
         center_text(244, "CHECK CAMERA LINK", 1, FACE_DIM);
     else
-        center_text(244, "HOLD 3 SEC / TAP FOOTER", 1, FACE_DIM);
+        center_text(244, mic_probe_active ? "MIC CHECK / HOLD 3 SEC" :
+                    "HOLD 3 SEC / TAP FOOTER", 1, FACE_DIM);
     rect(48, 265, 144, 3, FACE_DIM);
     rect(48, 265, 12 * rendered_hold_progress, 3, ink);
 }
@@ -937,6 +942,59 @@ static void lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(lcd, true));
 }
 
+/* One bounded local microphone probe per boot. Never probe in manual apps,
+ * during camera activity, or when an explicit module ID is selected. */
+static void stop_mic_probe(void)
+{
+    if (!mic_probe_active) return;
+    audio_stop();
+    mic_probe_active = false;
+    face_dirty = true;
+}
+
+static bool direct_mic_tick(bool eligible, int64_t now)
+{
+    if (!eligible) {
+        stop_mic_probe();
+        return false;
+    }
+    if (!mic_probe_attempted) {
+        if (audio_snapshot().running) return false;
+        mic_probe_attempted = true;
+        if (!audio_start()) return false;
+        mic_probe_active = true;
+        mic_probe_deadline = now + MIC_PROBE_US;
+        mic_probe_revision = audio_snapshot().revision;
+        mic_probe_hits = 0;
+        face_dirty = true;
+        ESP_LOGI(TAG, "Checking for INMP441 I2S signal (local meter only)");
+    }
+    if (!mic_probe_active) return false;
+    audio_snapshot_t a = audio_snapshot();
+    if (!a.running || a.error || now >= mic_probe_deadline) {
+        stop_mic_probe();
+        ESP_LOGI(TAG, "No confirmed microphone signal; use manual Audio or MCP ID");
+        return false;
+    }
+    if (a.revision != mic_probe_revision) {
+        mic_probe_revision = a.revision;
+        if (mic_probe_sample(&mic_probe_hits, a.has_signal, a.dbfs)) {
+            mic_probe_detected = true;
+            stop_mic_probe();
+            ESP_LOGI(TAG, "Microphone signal detected: %d dBFS", a.dbfs);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool target_present(module_id_t target, module_snapshot_t m, bool camera_online)
+{
+    /* No reliable disconnect signal for direct I2S: retain page until Back. */
+    return target == UI_MIC_SIGNAL ? mic_probe_detected :
+           connection_present(target, m, camera_online);
+}
+
 /* Actual bus readiness is independent of passive ID straps. */
 static void auto_module_tick(bool pressed, int64_t now)
 {
@@ -945,7 +1003,17 @@ static void auto_module_tick(bool pressed, int64_t now)
     bool camera_online = camera_link_online();
     module_id_t prior = reaction.pending;
     module_id_t event = connection_observe(&connections, detected, camera_online, now);
-    if (auto_opened_page >= 0 && !connection_present(opened_id, detected, camera_online)) {
+    bool bare_expander_page = current_page == 2 && auto_opened_page == 2 &&
+                              opened_id == UI_EXPANDER;
+    bool explicit_id = detected.expander_ready && detected.stable &&
+                       recognized_module(detected.id);
+    bool eligible = !pressed && !camera_online && !explicit_id &&
+                    (current_page == PAGE_HOME || bare_expander_page) &&
+                    (event == MODULE_NONE || event == UI_EXPANDER) &&
+                    (reaction.pending == MODULE_NONE || reaction.pending == UI_EXPANDER);
+    if (direct_mic_tick(eligible, now))
+        event = UI_MIC_SIGNAL;
+    if (auto_opened_page >= 0 && !target_present(opened_id, detected, camera_online)) {
         if (auto_mic_started || (current_page == 1 && opened_id == MODULE_MIC))
             audio_stop();
         auto_mic_started = false;
@@ -956,14 +1024,14 @@ static void auto_module_tick(bool pressed, int64_t now)
         auto_opened_page = -1;
         opened_id = MODULE_NONE;
     }
-    if (!connection_present(reaction.pending, detected, camera_online))
+    if (!target_present(reaction.pending, detected, camera_online))
         reaction.pending = MODULE_NONE;
     if (recognized_target(event)) {
         ESP_LOGI(TAG, "Detected connection: %s", target_name(event));
         /* If both boot together, the slower UART handshake can promote an
          * automatically opened bare-expander page to Camera. Never interrupt
          * a manually opened page, microphone, or wireless controls. */
-        if (event == MODULE_CAMERA && current_page == 2 &&
+        if ((event == MODULE_CAMERA || event == UI_MIC_SIGNAL) && current_page == 2 &&
             auto_opened_page == 2 && opened_id == UI_EXPANDER && !pressed) {
             current_page = PAGE_HOME;
             auto_opened_page = -1;
@@ -978,13 +1046,12 @@ static void auto_module_tick(bool pressed, int64_t now)
     if (!recognized_target(id)) return;
     opened_id = id;
     if (id == UI_EXPANDER) current_page = 2;
-    else switch (id) {
-    case MODULE_CAMERA: current_page = 0; break;
-    case MODULE_MIC:
+    else if (id == UI_MIC_SIGNAL || id == MODULE_MIC) {
         current_page = 1;
         if (!audio_snapshot().running) auto_mic_started = audio_start();
         if (!audio_snapshot().running) ESP_LOGW(TAG, "Microphone did not start; check wiring");
-        break;
+    } else switch (id) {
+    case MODULE_CAMERA: current_page = 0; break;
     case MODULE_AUDIO:
         current_page = PAGE_MUSIC;
         speaker_from_control = false;
