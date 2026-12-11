@@ -51,6 +51,10 @@ static SemaphoreHandle_t lcd_done;
 static radio_snapshot_t radios;
 static unsigned rendered_revision, rendered_module_revision;
 static module_snapshot_t module;
+static bool auto_mic_started = false;
+static bool previous_module_stable = false;
+static module_id_t previous_module_id = MODULE_NONE;
+
 static unsigned rendered_camera_revision, rendered_audio_revision;
 static int list_page, selected_wifi = -1, keyboard_mode;
 static bool show_password; /* Hidden by default; user can toggle visibility. */
@@ -791,6 +795,66 @@ static void lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(lcd, true));
 }
 
+/* Passive module-ID changes are handled in the existing UI task.
+ * Do not treat an ID strap as proof that the peripheral is connected.
+ * Camera UART is already initialized at boot; its driver reports link state.
+ * Only stop a microphone acquisition that this manager started itself.
+ */
+static void auto_module_tick(void)
+{
+    module_snapshot_t detected = modules_snapshot();
+    bool valid = detected.expander_ready && detected.stable;
+    module_id_t id = valid ? detected.id : MODULE_NONE;
+    bool changed = (valid != previous_module_stable) ||
+                   (id != previous_module_id);
+    if (!changed) return;
+
+    previous_module_stable = valid;
+    previous_module_id = id;
+
+    if (auto_mic_started && id != MODULE_MIC) {
+        audio_stop();
+        auto_mic_started = false;
+        ESP_LOGI(TAG, "Automatic microphone stopped");
+    }
+
+    if (!valid) {
+        ESP_LOGI(TAG, "Module detection pending");
+        return;
+    }
+
+    ESP_LOGI(TAG, "Automatic detection: %s", modules_name(id));
+    switch (id) {
+    case MODULE_CAMERA:
+        ESP_LOGI(TAG, "Camera identified; UART link status is checked by camera driver");
+        if (current_page == 2) current_page = 0;
+        break;
+    case MODULE_MIC:
+        if (!audio_snapshot().running) {
+            auto_mic_started = audio_start();
+            if (!auto_mic_started)
+                ESP_LOGE(TAG, "Automatic microphone initialization failed");
+        }
+        if (current_page == 2) current_page = 1;
+        break;
+    case MODULE_LED:
+        ESP_LOGI(TAG, "LED module identified; MCP23017 output configured");
+        break;
+    case MODULE_BUTTON:
+        ESP_LOGI(TAG, "Button module identified; MCP23017 input monitored");
+        break;
+    case MODULE_AUDIO:
+        ESP_LOGW(TAG, "Audio output module identified; driver pending");
+        break;
+    case MODULE_NONE:
+        ESP_LOGI(TAG, "No module attached");
+        break;
+    default:
+        ESP_LOGW(TAG, "Unknown module ID");
+        break;
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.8");
@@ -826,6 +890,7 @@ void app_main(void)
         audio_tick();
         radio_tick();
         modules_poll();
+        auto_module_tick();
         radio_snapshot(&radios);
         module = modules_snapshot();
         if (current_page != PAGE_PASSWORD &&
