@@ -186,10 +186,15 @@ static void card(int x, int y, int w, int h)
 
 /* Filled ellipse with integer arithmetic; all dimensions are small enough
  * for 32-bit products. No per-frame allocation or blocking animation. */
-#define FACE_BG 0x08A3
-#define FACE_CYAN 0x6FDF
-#define FACE_PINK 0xFBD4
+#define FACE_BG 0x0842
+#define FACE_CYAN 0x67BF
+#define FACE_GREEN 0x6FBA
+#define FACE_ORANGE 0xFD49
 #define FACE_DIM 0x4BEF
+
+/* The six expressions deliberately use only solid shapes and short strokes. */
+enum { FACE_NORMAL, FACE_HAPPY, FACE_SLEEPY, FACE_CURIOUS,
+       FACE_DETECTED, FACE_ERROR };
 
 static void ellipse(int cx, int cy, int rx, int ry, uint16_t color)
 {
@@ -198,6 +203,23 @@ static void ellipse(int cx, int cy, int rx, int ry, uint16_t color)
         int dx = rx;
         while (dx > 0 && dx*dx*ry2 + dy*dy*rx2 > rx2*ry2) --dx;
         rect(cx - dx, cy + dy, 2*dx + 1, 1, color);
+    }
+}
+
+static void stroke(int x0, int y0, int x1, int y1, int radius, uint16_t color)
+{
+    int dx = x1-x0, dy = y1-y0;
+    int steps = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    if (!steps) { ellipse(x0,y0,radius,radius,color); return; }
+    for (int i=0; i<=steps; ++i)
+        ellipse(x0 + dx*i/steps, y0 + dy*i/steps, radius, radius, color);
+}
+
+static void arc_smile(int cx, int cy, int half, int depth, uint16_t color)
+{
+    for (int x=-half; x<=half; ++x) {
+        int y=cy + depth*(half*half-x*x)/(half*half);
+        ellipse(cx+x,y,3,3,color);
     }
 }
 
@@ -211,42 +233,68 @@ static unsigned hold_progress(void)
 static void draw_home(void)
 {
     rect(0, 0, LCD_W, LCD_H, FACE_BG);
-    center_text(14, "MODULINK V1.0", 1, FACE_DIM);
-    bool excited = recognized_module(reaction.pending);
-    unsigned mood = excited ? 5 : face_expression;
-    int rx = mood == 5 ? 32 : 23;
-    int ry = mood == 5 ? 43 : mood == 1 ? 4 : mood == 2 ? 17 : 34;
-    int shift = mood == 3 ? -9 : mood == 4 ? 9 : 0;
-    for (int cx = 72; cx <= 168; cx += 96) {
-        ellipse(cx, 115, rx, ry, FACE_CYAN);
-        if (ry > 10) {
-            ellipse(cx + shift, 113, mood == 5 ? 13 : 10, mood == 5 ? 21 : 15, FACE_BG);
-            ellipse(cx + shift - 3, 106, 4, 5, C_WHITE);
+    bool detected = recognized_module(reaction.pending);
+    bool error = !detected && module.expander_ready && module.stable &&
+                 module.id == MODULE_CAMERA &&
+                 (camera_link_state() == CAMERA_LINK_SENSOR_ERROR ||
+                  camera_link_state() == CAMERA_LINK_UART_ERROR ||
+                  camera_link_state() == CAMERA_LINK_CAPTURE_ERROR);
+    unsigned mood = detected ? FACE_DETECTED : error ? FACE_ERROR : face_expression;
+    uint16_t ink = mood == FACE_DETECTED ? FACE_GREEN :
+                   mood == FACE_ERROR ? FACE_ORANGE : FACE_CYAN;
+
+    /* Keep the face itself uncluttered like the supplied reference. */
+    if (mood == FACE_NORMAL) {
+        rect(50, 70, 42, 62, ink); rect(148, 70, 42, 62, ink);
+        ellipse(71,70,21,21,ink); ellipse(71,132,21,21,ink);
+        ellipse(169,70,21,21,ink); ellipse(169,132,21,21,ink);
+        arc_smile(120,178,19,10,ink);
+    } else if (mood == FACE_HAPPY) {
+        for (int x=-26; x<=26; ++x) {
+            int rise=24*(26*26-x*x)/(26*26);
+            ellipse(71+x,111-rise,5,5,ink);
+            ellipse(169+x,111-rise,5,5,ink);
         }
-        if (mood == 5 || mood == 2)
-            ellipse(cx + (cx < 120 ? -20 : 20), 166, 11, 5, FACE_PINK);
-    }
-    if (excited) {
-        ellipse(120, 186, 15, 20, FACE_CYAN);
-        ellipse(120, 186, 8, 12, FACE_BG);
+        for (int y=174; y<=194; ++y) {
+            int width=(194-y)*22/20;
+            rect(120-width,y,2*width+1,1,ink);
+        }
+    } else if (mood == FACE_SLEEPY) {
+        stroke(50,114,91,114,5,ink); stroke(149,114,190,114,5,ink);
+        ellipse(120,176,9,13,ink);
+        draw_text(185,55,"Z",2,ink); draw_text(211,42,"Z",1,ink);
+    } else if (mood == FACE_CURIOUS) {
+        rect(50,70,42,62,ink); ellipse(71,70,21,21,ink);
+        ellipse(71,132,21,21,ink);
+        rect(148,96,42,35,ink); ellipse(169,96,21,21,ink);
+        ellipse(169,131,21,21,ink);
+        for (int x=-13; x<=13; ++x)
+            ellipse(120+x,183-7*(13*13-x*x)/(13*13),3,3,ink);
+    } else if (mood == FACE_DETECTED) {
+        ellipse(71,106,32,47,ink); ellipse(169,106,32,47,ink);
+        ellipse(120,183,16,20,ink);
+        stroke(20,68,40,68,2,ink); stroke(30,58,30,78,2,ink);
+        stroke(200,68,220,68,2,ink); stroke(210,58,210,78,2,ink);
     } else {
-        /* A shallow smile, made from overlapping round segments. */
-        for (int x = -24; x <= 24; ++x)
-            ellipse(120+x, 186 - x*x/80, 3, 3, FACE_CYAN);
-    }
-    if (excited) {
-        center_text(228, modules_name(reaction.pending), 2, FACE_CYAN);
-        center_text(250, "ID DETECTED - OPENING", 1, FACE_DIM);
-    } else {
-        center_text(228, !module.expander_ready ? "EXPANDER OFFLINE" :
-                         !module.stable ? "READING MODULE ID" :
-                         module.id == MODULE_NONE ? "WAITING FOR MODULE" :
-                         modules_name(module.id), 1, FACE_DIM);
-        center_text(250, "HOLD 3 SEC / TAP HERE", 1, FACE_CYAN);
+        stroke(47,70,95,93,5,ink); stroke(145,93,193,70,5,ink);
+        rect(53,102,36,28,ink); ellipse(71,102,18,15,ink);
+        ellipse(169,102,18,15,ink); rect(151,102,36,28,ink);
+        for (int x=-18; x<=18; ++x)
+            ellipse(120+x,193-12*(18*18-x*x)/(18*18),3,3,ink);
     }
     rendered_hold_progress = hold_progress();
+    /* Small footer only; no large labels interrupt the expression. */
+    center_text(230, mood == FACE_DETECTED ? "MODULE DETECTED" :
+                     mood == FACE_ERROR ? "CONNECTION ERROR" :
+                     "MODULINK", 1, ink);
+    if (mood == FACE_DETECTED)
+        center_text(244, modules_name(reaction.pending), 1, FACE_DIM);
+    else if (mood == FACE_ERROR)
+        center_text(244, "CHECK CAMERA LINK", 1, FACE_DIM);
+    else
+        center_text(244, "HOLD 3 SEC / TAP FOOTER", 1, FACE_DIM);
     rect(48, 265, 144, 3, FACE_DIM);
-    rect(48, 265, 12 * rendered_hold_progress, 3, FACE_CYAN);
+    rect(48, 265, 12 * rendered_hold_progress, 3, ink);
 }
 
 static void flush_screen(void)
@@ -941,8 +989,9 @@ static void face_tick(int64_t now)
         face_random ^= face_random << 13;
         face_random ^= face_random >> 17;
         face_random ^= face_random << 5;
-        face_expression = 1 + face_random % 4;
-        expression_at = now + (face_expression == 1 ? 150000 : 650000);
+        /* Randomly choose one of the four idle faces, including Normal. */
+        face_expression = face_random % 4;
+        expression_at = now + (face_expression == FACE_SLEEPY ? 1100000 : 900000);
     }
     face_dirty = true;
 }
