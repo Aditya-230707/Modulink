@@ -87,6 +87,10 @@ static size_t password_len;
 enum { PAGE_HOME = -1, PAGE_WIRELESS = 4, PAGE_WIFI = 6, PAGE_BLE = 7, PAGE_PASSWORD = 8, PAGE_MUSIC = 3, PAGE_DIAGNOSTICS = 5 };
 static int current_page = -1; /* -1 = home, 0..5 = app tiles, others = subpages */
 static const char *music_last_command = NULL;
+/* Local animation state, not a claim of phone playback telemetry. */
+static bool vinyl_spinning;
+static unsigned vinyl_phase;
+static int64_t vinyl_next_frame;
 static const char *app_names[] = {
     "CAMERA", "AUDIO", "MODULES", "MUSIC", "WIRELESS", "SETTINGS"
 };
@@ -548,10 +552,14 @@ static void button_at(int x, int y, int w, int h, const char *label)
 #define MUSIC_INK    0xE77F
 #define MUSIC_MUTED  0x8CBA
 #define MUSIC_ACCENT FACE_CYAN
-#define MUSIC_PAIR_X 20
-#define MUSIC_PAIR_Y 81
-#define MUSIC_PAIR_W 200
-#define MUSIC_PAIR_H 30
+#define MUSIC_PAIR_X 96
+#define MUSIC_PAIR_Y 87
+#define MUSIC_PAIR_W 124
+#define MUSIC_PAIR_H 26
+#define VINYL_X 52
+#define VINYL_Y 84
+#define VINYL_R 32
+#define VINYL_FRAME_US 100000LL
 
 /* Explicit user taps send the same consumer-control HID reports as v0.8. */
 typedef struct {
@@ -621,6 +629,35 @@ static void music_icon(uint16_t usage, int cx, int cy, uint16_t ink)
     }
 }
 
+/* A small original record illustration. Fixed-point directions are cheap
+ * on the UI task; grooves and the highlighted sector rotate together. */
+static void draw_vinyl(void)
+{
+    const int8_t dir[16][2] = {
+        {32,0},{30,12},{23,23},{12,30},{0,32},{-12,30},{-23,23},{-30,12},
+        {-32,0},{-30,-12},{-23,-23},{-12,-30},{0,-32},{12,-30},{23,-23},{30,-12}
+    };
+    const int cx=VINYL_X, cy=VINYL_Y;
+    ellipse(cx,cy,VINYL_R,VINYL_R,MUSIC_EDGE);
+    ellipse(cx,cy,30,30,0x0862);
+    for (int r=28;r>=16;r-=4) {
+        ellipse(cx,cy,r,r,0x2948);
+        ellipse(cx,cy,r-1,r-1,0x10A3);
+    }
+    /* Moving highlight / groove reflections show real angular motion. */
+    for (unsigned j=0;j<3;++j) {
+        unsigned i=(vinyl_phase+j)&15u;
+        int dx=dir[i][0],dy=dir[i][1];
+        stroke(cx+dx*22/32,cy+dy*22/32,cx+dx*28/32,cy+dy*28/32,1,
+               j==1 ? MUSIC_MUTED : MUSIC_EDGE);
+    }
+    ellipse(cx,cy,13,13,radios.music_ready ? MUSIC_ACCENT : MUSIC_MUTED);
+    ellipse(cx,cy,9,9,0x2452);
+    int dx=dir[vinyl_phase&15u][0],dy=dir[vinyl_phase&15u][1];
+    stroke(cx+dx*5/32,cy+dy*5/32,cx+dx*11/32,cy+dy*11/32,1,MUSIC_INK);
+    ellipse(cx,cy,2,2,MUSIC_BG);
+}
+
 static void draw_music(void)
 {
     rect(0,0,LCD_W,LCD_H,MUSIC_BG);
@@ -639,19 +676,21 @@ static void draw_music(void)
         music_round(190+i*8,28-bars[i]/2,4,bars[i],1,
                     i==2 ? MUSIC_ACCENT : MUSIC_EDGE);
 
-    music_round(12,50,216,68,12,MUSIC_EDGE);
-    music_round(13,51,214,66,11,MUSIC_PANEL);
+    music_round(12,47,216,75,12,MUSIC_EDGE);
+    music_round(13,48,214,73,11,MUSIC_PANEL);
+    draw_vinyl();
     uint16_t link_ink = radios.music_ready ? FACE_GREEN :
                         radios.music_mode ? FACE_ORANGE : MUSIC_MUTED;
-    ellipse(25,65,4,4,link_ink);
-    draw_text(37,61,radios.music_ready ? "PHONE CONNECTED" :
-              radios.music_mode ? "PAIRING / SETUP" : "PHONE NOT CONNECTED",1,link_ink);
+    ellipse(94,61,3,3,link_ink);
+    draw_text(103,57,radios.music_ready ? "PHONE CONNECTED" :
+              radios.music_mode ? "PAIRING / SETUP" : "PHONE OFFLINE",1,link_ink);
+    draw_text(96,71,"BLUETOOTH REMOTE",1,MUSIC_MUTED);
     const char *pair_label = radios.music_mode ?
         (radios.ble == RADIO_CONNECTED ? "DISCONNECT" : "CANCEL PAIRING") :
         "PAIR PHONE";
     music_round(MUSIC_PAIR_X,MUSIC_PAIR_Y,MUSIC_PAIR_W,MUSIC_PAIR_H,9,
                 radios.music_mode ? MUSIC_EDGE : MUSIC_ACCENT);
-    music_label(MUSIC_PAIR_X,MUSIC_PAIR_Y+11,MUSIC_PAIR_W,pair_label,
+    music_label(MUSIC_PAIR_X,MUSIC_PAIR_Y+9,MUSIC_PAIR_W,pair_label,
                 radios.music_mode ? MUSIC_INK : MUSIC_BG);
 
     draw_text(12,124,"PLAYBACK",1,MUSIC_MUTED);
@@ -682,6 +721,28 @@ static void draw_music(void)
     else snprintf(msg,sizeof(msg),"%s",radios.music_ready ? "READY FOR COMMANDS" : "CONNECT PHONE TO START");
     center_text(257,msg,1,radios.music_ready ? MUSIC_ACCENT : MUSIC_MUTED);
     center_text(269,"AUDIO VIA PHONE BLUETOOTH",1,MUSIC_MUTED);
+}
+
+/* Refresh only the record rectangle. Use existing DMA strip and wait for
+ * completion exactly as in flush_screen; no extra framebuffer or task. */
+static void vinyl_tick(int64_t now)
+{
+    if (!radios.music_ready) vinyl_spinning = false;
+    if (current_page != PAGE_MUSIC || !vinyl_spinning || now < vinyl_next_frame)
+        return;
+    vinyl_next_frame = now + VINYL_FRAME_US;
+    vinyl_phase = (vinyl_phase+1u)&15u;
+    draw_vinyl();
+    const int x=18, y=50, w=68, h=68;
+    for (int offset=0;offset<h;offset+=STRIP_H) {
+        int rows=h-offset < STRIP_H ? h-offset : STRIP_H;
+        for (int row=0;row<rows;++row)
+            memcpy(strip+row*w, frame+(y+offset+row)*LCD_W+x,
+                   w*sizeof(uint16_t));
+        ESP_ERROR_CHECK(esp_lcd_panel_draw_bitmap(lcd,x,y+offset,x+w,y+offset+rows,strip));
+        if (xSemaphoreTake(lcd_done,pdMS_TO_TICKS(1000)) != pdTRUE)
+            ESP_ERROR_CHECK(ESP_ERR_TIMEOUT);
+    }
 }
 
 static void short_text(int x, int y, const char *s, size_t max, uint16_t color)
@@ -1052,6 +1113,7 @@ static void handle_tap(int x, int y)
         }
         if (hit(x,y,MUSIC_PAIR_X,MUSIC_PAIR_Y,MUSIC_PAIR_W,MUSIC_PAIR_H)) {
             if (radios.music_mode) radio_music_stop(); else radio_music_pair();
+            vinyl_spinning = false;
             radio_snapshot(&radios);
             music_last_command = NULL;
             redraw(); return;
@@ -1059,7 +1121,12 @@ static void handle_tap(int x, int y)
         for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
             const music_button_t *b = &music_buttons[i];
             if (hit(x,y,b->x,b->y,b->w,b->h)) {
-                music_last_command = radio_music_send(b->usage) ? b->command : "NOT READY";
+                bool sent = radio_music_send(b->usage);
+                music_last_command = sent ? b->command : "NOT READY";
+                if (sent && b->usage == 0xb0) {
+                    vinyl_spinning = true;
+                    vinyl_next_frame = esp_timer_get_time()+VINYL_FRAME_US;
+                } else if (sent && b->usage == 0xb1) vinyl_spinning = false;
                 redraw();
                 return;
             }
@@ -1351,6 +1418,7 @@ void app_main(void)
                module.revision != rendered_module_revision) ||
              ((current_page == 0 || current_page == PAGE_DIAGNOSTICS) && camera_link_revision() != rendered_camera_revision) ||
              ((current_page == 1 || current_page == PAGE_DIAGNOSTICS) && audio_snapshot().revision != rendered_audio_revision))) redraw();
+        vinyl_tick(esp_timer_get_time());
         vTaskDelay(pdMS_TO_TICKS(35));
     }
 }
