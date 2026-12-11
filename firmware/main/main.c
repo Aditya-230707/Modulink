@@ -541,7 +541,19 @@ static void button_at(int x, int y, int w, int h, const char *label)
     draw_text(x + (w - (int)strlen(label)*6)/2, y + (h-7)/2, label, 1, C_BLUE);
 }
 
-/* Explicit user taps send consumer-control HID reports. */
+/* Dark media remote: visual state describes phone HID only, never playback. */
+#define MUSIC_BG     0x0863
+#define MUSIC_PANEL  0x1948
+#define MUSIC_EDGE   0x2A8B
+#define MUSIC_INK    0xE77F
+#define MUSIC_MUTED  0x8CBA
+#define MUSIC_ACCENT FACE_CYAN
+#define MUSIC_PAIR_X 20
+#define MUSIC_PAIR_Y 81
+#define MUSIC_PAIR_W 200
+#define MUSIC_PAIR_H 30
+
+/* Explicit user taps send the same consumer-control HID reports as v0.8. */
 typedef struct {
     int x, y, w, h;
     const char *label;
@@ -550,35 +562,126 @@ typedef struct {
 } music_button_t;
 
 static const music_button_t music_buttons[] = {
-    {12, 108, 104, 40, "PREVIOUS", "PREVIOUS", 0xb6},
-    {124, 108, 104, 40, "NEXT", "NEXT", 0xb5},
-    {12, 156, 104, 40, "PLAY", "PLAY", 0xb0},
-    {124, 156, 104, 40, "PAUSE", "PAUSE", 0xb1},
-    {12, 204, 104, 40, "VOL DOWN", "VOLUME_DOWN", 0xea},
-    {124, 204, 104, 40, "VOL UP", "VOLUME_UP", 0xe9},
+    {12,  136, 48, 58, "PREV",  "PREVIOUS",    0xb6},
+    {66,  136, 51, 58, "PLAY",  "PLAY",        0xb0},
+    {123, 136, 51, 58, "PAUSE", "PAUSE",       0xb1},
+    {180, 136, 48, 58, "NEXT",  "NEXT",        0xb5},
+    {12,  218, 104, 34, "VOL -", "VOLUME_DOWN", 0xea},
+    {124, 218, 104, 34, "VOL +", "VOLUME_UP",   0xe9},
 };
+
+static void music_round(int x, int y, int w, int h, int r, uint16_t color)
+{
+    rect(x+r,y,w-2*r,h,color);
+    rect(x,y+r,w,h-2*r,color);
+    ellipse(x+r,y+r,r,r,color);
+    ellipse(x+w-r-1,y+r,r,r,color);
+    ellipse(x+r,y+h-r-1,r,r,color);
+    ellipse(x+w-r-1,y+h-r-1,r,r,color);
+}
+
+static void music_label(int x, int y, int w, const char *label, uint16_t ink)
+{
+    draw_text(x+(w-(int)strlen(label)*6)/2,y,label,1,ink);
+}
+
+static void music_triangle(int cx, int cy, bool right, int scale, uint16_t ink)
+{
+    for (int i=0; i<2*scale; ++i) {
+        int half = scale - i/2;
+        int x = right ? cx-scale+i : cx+scale-1-i;
+        rect(x,cy-half,1,2*half+1,ink);
+    }
+}
+
+static void music_icon(uint16_t usage, int cx, int cy, uint16_t ink)
+{
+    switch (usage) {
+    case 0xb0: music_triangle(cx+1,cy,true,11,ink); break;
+    case 0xb1:
+        music_round(cx-8,cy-11,5,23,2,ink);
+        music_round(cx+3,cy-11,5,23,2,ink);
+        break;
+    case 0xb6:
+        rect(cx-12,cy-9,3,19,ink);
+        music_triangle(cx+2,cy,false,8,ink);
+        break;
+    case 0xb5:
+        music_triangle(cx-2,cy,true,8,ink);
+        rect(cx+9,cy-9,3,19,ink);
+        break;
+    case 0xea: case 0xe9:
+        rect(cx-12,cy-4,5,9,ink);
+        for (int i=0;i<6;++i)
+            rect(cx-7+i,cy-4-i/2,1,9+i,ink);
+        stroke(cx+4,cy-4,cx+7,cy,1,ink);
+        stroke(cx+7,cy,cx+4,cy+4,1,ink);
+        break;
+    default: break;
+    }
+}
 
 static void draw_music(void)
 {
-    rect(0, 0, LCD_W, LCD_H, C_BG);
-    rect(0, 0, LCD_W, 4, C_BLUE);
-    button_at(12, 12, 56, 30, "BACK");
-    bool speaker_module = module.expander_ready && module.stable &&
-                          module.id == MODULE_AUDIO;
-    speaker_module = speaker_module || speaker_from_control;
-    draw_text(80, 19, speaker_module ? "SPEAKER" : "MUSIC", 2, C_DARK);
-    rect(12, 51, 216, 1, C_BORDER);
-    center_text(57, radios.music_ready ? "PHONE CONNECTED" : radios.music_mode ? "PAIRING / SETUP" : "PHONE NOT CONNECTED", 1, radios.music_ready ? C_GREEN : C_MUTED);
-    button_at(12, 72, 216, 29, radios.music_mode ? (radios.ble == RADIO_CONNECTED ? "DISCONNECT" : "CANCEL PAIRING") : "PAIR PHONE");
-    for (size_t i = 0; i < sizeof(music_buttons) / sizeof(music_buttons[0]); ++i) {
-        const music_button_t *b = &music_buttons[i];
-        button_at(b->x, b->y, b->w, b->h, b->label);
+    rect(0,0,LCD_W,LCD_H,MUSIC_BG);
+    rect(0,0,LCD_W,3,MUSIC_ACCENT);
+    music_round(12,12,44,30,10,MUSIC_PANEL);
+    stroke(34,21,27,27,2,MUSIC_ACCENT);
+    stroke(27,27,34,33,2,MUSIC_ACCENT);
+    stroke(28,27,42,27,1,MUSIC_ACCENT);
+    bool speaker_module = (module.expander_ready && module.stable &&
+                           module.id == MODULE_AUDIO) || speaker_from_control;
+    draw_text(68,13,speaker_module ? "SPEAKER" : "MUSIC",2,MUSIC_INK);
+    draw_text(68,33,"MEDIA REMOTE",1,MUSIC_MUTED);
+    /* Decorative equalizer mark, not audio levels or playback telemetry. */
+    const int bars[] = {9,17,26,16,10};
+    for (int i=0;i<5;++i)
+        music_round(190+i*8,28-bars[i]/2,4,bars[i],1,
+                    i==2 ? MUSIC_ACCENT : MUSIC_EDGE);
+
+    music_round(12,50,216,68,12,MUSIC_EDGE);
+    music_round(13,51,214,66,11,MUSIC_PANEL);
+    uint16_t link_ink = radios.music_ready ? FACE_GREEN :
+                        radios.music_mode ? FACE_ORANGE : MUSIC_MUTED;
+    ellipse(25,65,4,4,link_ink);
+    draw_text(37,61,radios.music_ready ? "PHONE CONNECTED" :
+              radios.music_mode ? "PAIRING / SETUP" : "PHONE NOT CONNECTED",1,link_ink);
+    const char *pair_label = radios.music_mode ?
+        (radios.ble == RADIO_CONNECTED ? "DISCONNECT" : "CANCEL PAIRING") :
+        "PAIR PHONE";
+    music_round(MUSIC_PAIR_X,MUSIC_PAIR_Y,MUSIC_PAIR_W,MUSIC_PAIR_H,9,
+                radios.music_mode ? MUSIC_EDGE : MUSIC_ACCENT);
+    music_label(MUSIC_PAIR_X,MUSIC_PAIR_Y+11,MUSIC_PAIR_W,pair_label,
+                radios.music_mode ? MUSIC_INK : MUSIC_BG);
+
+    draw_text(12,124,"PLAYBACK",1,MUSIC_MUTED);
+    rect(72,127,156,1,MUSIC_EDGE);
+    for (size_t i=0;i<sizeof(music_buttons)/sizeof(music_buttons[0]);++i) {
+        const music_button_t *b=&music_buttons[i];
+        bool sent = music_last_command && !strcmp(music_last_command,b->command);
+        bool prominent = b->usage == 0xb0 && radios.music_ready;
+        uint16_t fill = prominent ? MUSIC_ACCENT : MUSIC_PANEL;
+        uint16_t ink = prominent ? MUSIC_BG : radios.music_ready ? MUSIC_INK : MUSIC_MUTED;
+        music_round(b->x,b->y,b->w,b->h,10,sent ? MUSIC_ACCENT : MUSIC_EDGE);
+        music_round(b->x+1,b->y+1,b->w-2,b->h-2,9,fill);
+        if (b->usage == 0xea || b->usage == 0xe9) {
+            music_icon(b->usage,b->x+22,b->y+17,ink);
+            music_label(b->x+36,b->y+13,b->w-39,b->label,ink);
+        } else {
+            music_icon(b->usage,b->x+b->w/2,b->y+21,ink);
+            music_label(b->x,b->y+43,b->w,b->label,ink);
+        }
     }
-    char msg[32];
-    snprintf(msg, sizeof(msg), "LAST: %s", music_last_command ? music_last_command : "NONE");
-    center_text(253, msg, 1, C_DARK);
-    if (speaker_module)
-        center_text(267, "PAIR SPEAKER ON PHONE", 1, C_MUTED);
+    draw_text(12,205,"VOLUME",1,MUSIC_MUTED);
+    rect(60,208,168,1,MUSIC_EDGE);
+    char msg[38];
+    if (music_last_command && !strcmp(music_last_command,"NOT READY"))
+        snprintf(msg,sizeof(msg),"PAIR PHONE FIRST");
+    else if (music_last_command)
+        snprintf(msg,sizeof(msg),"SENT: %s",music_last_command);
+    else snprintf(msg,sizeof(msg),"%s",radios.music_ready ? "READY FOR COMMANDS" : "CONNECT PHONE TO START");
+    center_text(257,msg,1,radios.music_ready ? MUSIC_ACCENT : MUSIC_MUTED);
+    center_text(269,"AUDIO VIA PHONE BLUETOOTH",1,MUSIC_MUTED);
 }
 
 static void short_text(int x, int y, const char *s, size_t max, uint16_t color)
@@ -947,7 +1050,7 @@ static void handle_tap(int x, int y)
             redraw();
             return;
         }
-        if (hit(x,y,12,72,216,29)) {
+        if (hit(x,y,MUSIC_PAIR_X,MUSIC_PAIR_Y,MUSIC_PAIR_W,MUSIC_PAIR_H)) {
             if (radios.music_mode) radio_music_stop(); else radio_music_pair();
             radio_snapshot(&radios);
             music_last_command = NULL;
