@@ -4,32 +4,55 @@
 
 int main(void)
 {
-    reaction_t r = {.last_stable = MODULE_NONE, .pending = MODULE_NONE};
-    reaction_observe(&r, false, MODULE_CAMERA, true, 0);
-    assert(r.pending == MODULE_NONE);
-    reaction_observe(&r, true, MODULE_CAMERA, true, 100);
-    assert(r.pending == MODULE_CAMERA);
+    reaction_t r = {.pending = MODULE_NONE};
+    connection_events_t c = {.last_stable = MODULE_NONE};
+    module_snapshot_t m = {.id = MODULE_NONE};
+    assert(connection_observe(&c, m, false, 0) == MODULE_NONE);
+    assert(connection_observe(&c, m, true, 100) == MODULE_CAMERA);
+    assert(connection_present(MODULE_CAMERA, m, true));
+    reaction_begin(&r, MODULE_CAMERA, 100);
     assert(reaction_dispatch(&r, true, false, 849999) == MODULE_NONE);
     assert(reaction_dispatch(&r, true, true, 1000000) == MODULE_NONE);
     assert(reaction_dispatch(&r, true, false, 1000000) == MODULE_CAMERA);
-    reaction_observe(&r, true, MODULE_CAMERA, true, 2000000);
-    assert(reaction_dispatch(&r, true, false, 4000000) == MODULE_NONE);
-    reaction_observe(&r, false, MODULE_NONE, true, 4000000);
-    reaction_observe(&r, true, MODULE_CAMERA, true, 4100000);
-    assert(r.pending == MODULE_NONE);
-    reaction_observe(&r, true, MODULE_NONE, true, 4200000);
-    reaction_observe(&r, true, MODULE_MIC, true, 4300000);
-    assert(r.pending == MODULE_MIC);
-    reaction_observe(&r, false, MODULE_MIC, true, 4400000);
-    assert(reaction_dispatch(&r, true, false, 6000000) == MODULE_NONE);
-    reaction_observe(&r, true, MODULE_AUDIO, false, 6100000);
-    assert(r.pending == MODULE_NONE);
-    reaction_observe(&r, true, MODULE_UNKNOWN, true, 6200000);
-    assert(r.pending == MODULE_NONE);
+    assert(connection_observe(&c, m, true, 2000000) == MODULE_NONE);
+    assert(connection_observe(&c, m, false, 3000000) == MODULE_NONE);
+    assert(!connection_present(MODULE_CAMERA, m, false));
+    assert(connection_observe(&c, m, true, 3100000) == MODULE_CAMERA);
+    assert(connection_observe(&c, m, false, 3200000) == MODULE_NONE);
+    m.expander_ready = true;
+    assert(connection_observe(&c, m, false, 4000000) == MODULE_NONE);
+    m.stable = true;
+    assert(connection_observe(&c, m, false, 4500000) == UI_EXPANDER);
+    assert(connection_present(UI_EXPANDER, m, false));
+    reaction_begin(&r, UI_EXPANDER, 4500000);
+    assert(reaction_dispatch(&r, true, false, 5400000) == UI_EXPANDER);
+    assert(connection_observe(&c, m, false, 6000000) == MODULE_NONE);
+    assert(connection_observe(&c, m, true, 6100000) == MODULE_CAMERA);
+    assert(connection_observe(&c, m, false, 6200000) == MODULE_NONE);
+    assert(connection_observe(&c, m, false, 7000000) == MODULE_NONE);
+    m.expander_ready = false; m.stable = false;
+    assert(connection_observe(&c, m, false, 7100000) == MODULE_NONE);
+    m.expander_ready = true; m.stable = true;
+    assert(connection_observe(&c, m, false, 7200000) == MODULE_NONE);
+    m.expander_ready = false; m.stable = false;
+    assert(connection_observe(&c, m, false, 8000000) == MODULE_NONE);
+    m.expander_ready = true; m.stable = true;
+    assert(connection_observe(&c, m, false, 9000000) == UI_EXPANDER);
     for (module_id_t id = MODULE_CAMERA; id <= MODULE_BUTTON; id++) {
-        reaction_observe(&r, true, id, true, 7000000);
-        assert(reaction_dispatch(&r, true, false, 8000000) == id);
+        m.id = id;
+        assert(connection_observe(&c, m, false, 10000000) == id);
+        assert(connection_present(id, m, false));
+        reaction_begin(&r, id, 10000000);
+        assert(reaction_dispatch(&r, true, false, 11000000) == id);
+        assert(connection_observe(&c, m, false, 12000000) == MODULE_NONE);
     }
+    reaction_begin(&r, MODULE_MIC, 12000000);
+    assert(reaction_dispatch(&r, false, false, 13000000) == MODULE_NONE);
+    c = (connection_events_t){.last_stable = MODULE_NONE};
+    m.id = MODULE_NONE;
+    assert(connection_observe(&c, m, true, 14000000) == MODULE_CAMERA);
+    assert(connection_observe(&c, m, false, 15000000) == MODULE_NONE);
+    assert(connection_observe(&c, m, false, 16000000) == MODULE_NONE);
 
     hold_t h = {0};
     assert(!hold_update(&h, true, true, 120, 100, 0));
@@ -48,6 +71,6 @@ int main(void)
     assert(!hold_update(&h, true, false, 0, 0, 13000000));
     assert(!hold_update(&h, true, true, 120, 100, 14000000));
     assert(!hold_update(&h, true, true, 120, 100, 15000000));
-    puts("PASS: module dispatch, cancellation, no repeat, long press, drag, release");
+    puts("PASS: UART and MCP detection, ID dispatch, debounce, no repeat, hold");
     return 0;
 }

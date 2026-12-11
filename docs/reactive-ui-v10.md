@@ -7,11 +7,15 @@ unchanged. The controller's boot screen is now a small animated robot face.
 ## Interaction
 - Idle: randomized blinking, squint and glance expressions; no animation delay
   blocks the UI task. The face uses the existing LCD framebuffer.
-- A recognized stable ID starts an 850 ms wide-eyed reaction, then opens:
+- A verified camera UART handshake or a stable MCP23017 connection starts an
+  850 ms wide-eyed reaction, then opens Camera or I2C Expansion respectively.
+  No ID straps are required for these two devices. A known stable ID opens:
   001 Camera; 010 Speaker; 011 Microphone; 100 LED; 101 Button.
 - The existing MCP manager requires three matching readings (250 ms polling).
-  ID != physical peripheral readiness. Camera UART handshake and mic status
-  remain independent. No automatic capture or wireless pairing is performed.
+  ID != physical peripheral readiness. Microphone presence still requires an
+  ID strap. Camera connection is based on CAMERA_READY, not capture state.
+  If both boot together the camera may promote an auto-opened expansion page.
+  No automatic capture or wireless pairing is performed.
 - Back returns to the face; the same ID is consumed once. A stable NONE or
   different ID rearms detection; transient instability cancels the reaction
   without repeatedly opening a page. Detection while another page is open
@@ -31,7 +35,9 @@ unchanged. The controller's boot screen is now a small animated robot face.
 
 ## Safe hardware acceptance tests
 **Power off both boards before changing ID straps or module wiring. No hot swap.**
-1. With no module ID (111), boot. Check the face, wait for expressions.
+1. With neither MCP nor camera connected, boot. Check the face, wait for expressions.
+   With power off, connect only MCP (111); reboot and expect I2C Expansion.
+   Repeat with only the UART camera connected and expect Camera after READY.
 2. Hold center for 3 seconds. Controls should open once; check Back. Try
    a short touch, a drag, and the footer tap fallback.
 3. With power off, select each ID in turn using the existing v0.9 wiring:

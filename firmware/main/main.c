@@ -54,7 +54,12 @@ static radio_snapshot_t radios;
 static unsigned rendered_revision, rendered_module_revision;
 static module_snapshot_t module;
 static bool auto_mic_started = false;
-static reaction_t reaction = { .last_stable = MODULE_NONE, .pending = MODULE_NONE };
+static reaction_t reaction = { .pending = MODULE_NONE };
+static connection_events_t connections = { .last_stable = MODULE_NONE };
+static const char *target_name(module_id_t id)
+{
+    return id == UI_EXPANDER ? "I2C EXPANSION" : modules_name(id);
+}
 static hold_t face_hold;
 static int auto_opened_page = -1;
 static module_id_t opened_id = MODULE_NONE;
@@ -233,7 +238,7 @@ static unsigned hold_progress(void)
 static void draw_home(void)
 {
     rect(0, 0, LCD_W, LCD_H, FACE_BG);
-    bool detected = recognized_module(reaction.pending);
+    bool detected = recognized_target(reaction.pending);
     bool error = !detected && module.expander_ready && module.stable &&
                  module.id == MODULE_CAMERA &&
                  (camera_link_state() == CAMERA_LINK_SENSOR_ERROR ||
@@ -288,7 +293,7 @@ static void draw_home(void)
                      mood == FACE_ERROR ? "CONNECTION ERROR" :
                      "MODULINK", 1, ink);
     if (mood == FACE_DETECTED)
-        center_text(244, modules_name(reaction.pending), 1, FACE_DIM);
+        center_text(244, target_name(reaction.pending), 1, FACE_DIM);
     else if (mood == FACE_ERROR)
         center_text(244, "CHECK CAMERA LINK", 1, FACE_DIM);
     else
@@ -932,15 +937,15 @@ static void lcd_init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(lcd, true));
 }
 
-/* ID straps select an application, not proof of a live peripheral.
- * Preserve the existing camera UART, audio and BLE drivers. */
+/* Actual bus readiness is independent of passive ID straps. */
 static void auto_module_tick(bool pressed, int64_t now)
 {
     module_snapshot_t detected = modules_snapshot();
-    bool valid = detected.expander_ready && detected.stable;
+    module = detected;
+    bool camera_online = camera_link_online();
     module_id_t prior = reaction.pending;
-    module_id_t old_stable = reaction.last_stable;
-    if (auto_opened_page >= 0 && (!valid || detected.id != opened_id)) {
+    module_id_t event = connection_observe(&connections, detected, camera_online, now);
+    if (auto_opened_page >= 0 && !connection_present(opened_id, detected, camera_online)) {
         if (auto_mic_started || (current_page == 1 && opened_id == MODULE_MIC))
             audio_stop();
         auto_mic_started = false;
@@ -951,14 +956,29 @@ static void auto_module_tick(bool pressed, int64_t now)
         auto_opened_page = -1;
         opened_id = MODULE_NONE;
     }
-    reaction_observe(&reaction, valid, detected.id, current_page == PAGE_HOME, now);
-    if (reaction.last_stable != old_stable)
-        ESP_LOGI(TAG, "Stable module ID: %s", modules_name(reaction.last_stable));
+    if (!connection_present(reaction.pending, detected, camera_online))
+        reaction.pending = MODULE_NONE;
+    if (recognized_target(event)) {
+        ESP_LOGI(TAG, "Detected connection: %s", target_name(event));
+        /* If both boot together, the slower UART handshake can promote an
+         * automatically opened bare-expander page to Camera. Never interrupt
+         * a manually opened page, microphone, or wireless controls. */
+        if (event == MODULE_CAMERA && current_page == 2 &&
+            auto_opened_page == 2 && opened_id == UI_EXPANDER && !pressed) {
+            current_page = PAGE_HOME;
+            auto_opened_page = -1;
+            opened_id = MODULE_NONE;
+            face_dirty = true;
+        }
+        if (current_page == PAGE_HOME)
+            reaction_begin(&reaction, event, now);
+    }
     if (prior != reaction.pending) face_dirty = true;
     module_id_t id = reaction_dispatch(&reaction, current_page == PAGE_HOME, pressed, now);
-    if (!recognized_module(id)) return;
+    if (!recognized_target(id)) return;
     opened_id = id;
-    switch (id) {
+    if (id == UI_EXPANDER) current_page = 2;
+    else switch (id) {
     case MODULE_CAMERA: current_page = 0; break;
     case MODULE_MIC:
         current_page = 1;
@@ -975,13 +995,13 @@ static void auto_module_tick(bool pressed, int64_t now)
     default: return;
     }
     auto_opened_page = current_page;
-    ESP_LOGI(TAG, "Opening app for %s", modules_name(id));
+    ESP_LOGI(TAG, "Opening app for %s", target_name(id));
     redraw();
 }
 
 static void face_tick(int64_t now)
 {
-    if (now < expression_at || recognized_module(reaction.pending)) return;
+    if (now < expression_at || recognized_target(reaction.pending)) return;
     if (face_expression != 0) {
         face_expression = 0;
         expression_at = now + 1800000 + face_random % 2400000;
@@ -1032,7 +1052,7 @@ void app_main(void)
         /* Footer tap is an accessible fallback if the controller cannot report
          * a continuous hold. The gesture remains the main face interaction. */
         bool footer_tap = !pressed && was_pressed && current_page == PAGE_HOME &&
-                          !recognized_module(reaction.pending) &&
+                          !recognized_target(reaction.pending) &&
                           face_hold.down && !face_hold.cancelled && !face_hold.fired &&
                           face_hold.y >= 240 && now - face_hold.since < 600000;
         if (hold_update(&face_hold, current_page == PAGE_HOME, pressed, x, y, now) || footer_tap) {

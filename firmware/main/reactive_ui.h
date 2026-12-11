@@ -7,8 +7,9 @@
 #define HOLD_US 3000000LL
 #define HOLD_MOVE_PX 18
 
+#define UI_EXPANDER ((module_id_t)9) /* UI target only; not an ID strap */
+
 typedef struct {
-    module_id_t last_stable;
     module_id_t pending;
     int64_t until;
 } reaction_t;
@@ -19,18 +20,54 @@ static inline bool recognized_module(module_id_t id)
            id == MODULE_LED || id == MODULE_BUTTON;
 }
 
-/* A stable ID is consumed once. Loss cancels an animation, but transient bus
- * errors do not rearm it. A stable NONE or different ID does rearm it. */
-static inline void reaction_observe(reaction_t *r, bool stable, module_id_t id,
-                                    bool home, int64_t now)
+static inline bool recognized_target(module_id_t id)
 {
-    if (!stable) {
-        r->pending = MODULE_NONE;
-        return;
+    return recognized_module(id) || id == UI_EXPANDER;
+}
+
+typedef struct {
+    bool expander_seen, camera_seen;
+    module_id_t last_stable;
+    int64_t expander_last_ready;
+} connection_events_t;
+
+/* Consume independent connection edges, not a continually selected page.
+ * Three stable MCP samples are required; short I2C errors do not rearm.
+ * A new explicit ID wins over the plain expander; a genuine camera reply
+ * wins over the plain expander when both appear together. */
+static inline module_id_t connection_observe(connection_events_t *c,
+                                              module_snapshot_t m,
+                                              bool camera_online, int64_t now)
+{
+    bool camera_new = camera_online && !c->camera_seen;
+    c->camera_seen = camera_online;
+    if (m.expander_ready) c->expander_last_ready = now;
+    else if (now - c->expander_last_ready >= 750000LL) c->expander_seen = false;
+    bool valid = m.expander_ready && m.stable;
+    bool expander_new = valid && !c->expander_seen;
+    bool id_new = valid && m.id != c->last_stable;
+    if (valid) {
+        c->expander_seen = true;
+        c->last_stable = m.id;
     }
-    if (id == r->last_stable) return;
-    r->last_stable = id;
-    r->pending = home && recognized_module(id) ? id : MODULE_NONE;
+    if ((id_new || expander_new) && recognized_module(m.id))
+        return m.id;
+    if (camera_new) return MODULE_CAMERA;
+    if (expander_new && !camera_online) return UI_EXPANDER;
+    return MODULE_NONE;
+}
+
+static inline bool connection_present(module_id_t target, module_snapshot_t m,
+                                      bool camera_online)
+{
+    if (target == UI_EXPANDER) return m.expander_ready;
+    if (target == MODULE_CAMERA && camera_online) return true;
+    return recognized_module(target) && m.expander_ready && m.stable && m.id == target;
+}
+
+static inline void reaction_begin(reaction_t *r, module_id_t target, int64_t now)
+{
+    r->pending = target;
     r->until = now + REACTION_US;
 }
 
@@ -38,7 +75,7 @@ static inline module_id_t reaction_dispatch(reaction_t *r, bool home,
                                             bool held, int64_t now)
 {
     if (!home) r->pending = MODULE_NONE;
-    if (!recognized_module(r->pending) || held || now < r->until)
+    if (!recognized_target(r->pending) || held || now < r->until)
         return MODULE_NONE;
     module_id_t id = r->pending;
     r->pending = MODULE_NONE;

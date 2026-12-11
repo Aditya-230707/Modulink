@@ -20,6 +20,8 @@ void camera_link_tick(void);
 camera_link_state_t camera_link_state(void);
 
 /* All calls are owned by the UI task. Photo pointer is valid until next capture. */
+/* True also during capture/transfer; cleared on handshake loss or sensor error. */
+bool camera_link_online(void);
 bool camera_link_can_capture(void);
 bool camera_link_capture(void);
 unsigned camera_link_revision(void);

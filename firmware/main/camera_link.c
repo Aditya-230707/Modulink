@@ -44,6 +44,7 @@ static bool busy(void)
 {
     return state == CAMERA_LINK_CAPTURING || state == CAMERA_LINK_RECEIVING;
 }
+bool camera_link_online(void) { return online; }
 bool camera_link_can_capture(void) { return online && !busy(); }
 
 void camera_link_init(void)
