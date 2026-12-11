@@ -100,7 +100,11 @@ int main(void)
     shake_t gentle = {0};
     assert(!shake_sample(&gentle, 0, 0, 8192, 100000));
     assert(!shake_sample(&gentle, 3500, 0, 8192, 135000));
-    assert(shake_sample(&gentle, -100, 0, 8192, 175000));
+    assert(!shake_sample(&gentle, -100, 0, 8192, 175000));
+    assert(!shake_sample(&gentle, 3500, 0, 8192, 215000));
+    assert(!shake_sample(&gentle, 0, 0, 8192, 255000));
+    assert(!shake_sample(&gentle, 5500, 0, 8192, 295000));
+    assert(shake_sample(&gentle, -500, 0, 8192, 335000));
 
     hold_t h = {0};
     assert(!hold_update(&h, true, true, 120, 100, 0));

@@ -99,7 +99,7 @@ static inline module_id_t reaction_dispatch(reaction_t *r, bool home,
 }
 
 /* QMI8658C ±4g, 8192 counts/g. Two fast changes, not a steady tilt. */
-#define SHAKE_DELTA_COUNTS 3200
+#define SHAKE_DELTA_COUNTS 5000 /* ~0.61g between samples; ignore light motion */
 #define MOTION_GUARD_COUNTS 1800
 #define MOTION_GUARD_US 550000LL
 #define SHAKE_WINDOW_US 500000LL

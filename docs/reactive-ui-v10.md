@@ -6,7 +6,7 @@ unchanged. The controller's boot screen is now a small animated robot face.
 
 ## Interaction
 - Shake: the onboard QMI8658C at I2C address 0x6B detects two rapid acceleration
-  changes. On the idle face only, orange crossed eyes and a wobbling mouth
+  changes of at least 5000 raw counts (~0.61g between samples). On the idle face only, orange crossed eyes and a wobbling mouth
   animate for 1.6 seconds. Module detections take priority. Motion cancels
   an ongoing touch hold and blocks footer taps until still, preventing accidental
   Controls navigation during a shake. Release and make a fresh stationary touch
