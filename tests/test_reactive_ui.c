@@ -67,6 +67,22 @@ int main(void)
     assert(reaction_dispatch(&r, true, false, 18000000) == UI_MIC_SIGNAL);
     assert(reaction_dispatch(&r, true, false, 19000000) == MODULE_NONE);
 
+    shake_t sh = {0};
+    assert(!shake_sample(&sh, 0, 0, 8192, 100000));
+    for (int i = 1; i <= 10; ++i)
+        assert(!shake_sample(&sh, i*100, 0, 8192, 100000 + i*50000));
+    assert(!shake_sample(&sh, 7500, 0, 8192, 650000));
+    assert(!shake_sample(&sh, 7300, 0, 8192, 700000));
+    assert(shake_sample(&sh, -6000, 0, 8192, 800000));
+    assert(!shake_sample(&sh, 7000, 0, 8192, 900000));
+    assert(!shake_sample(&sh, -6000, 0, 8192, 1000000)); /* cooldown */
+    assert(!shake_sample(&sh, 0, 0, 8192, 4000000)); /* stale baseline */
+    assert(!shake_sample(&sh, 6000, 0, 8192, 4050000));
+    assert(!shake_sample(&sh, 6000, 0, 8192, 4250000));
+    assert(!shake_sample(&sh, 6000, 0, 8192, 4450000));
+    assert(!shake_sample(&sh, -6000, 0, 8192, 4650000)); /* peak expired */
+    assert(shake_sample(&sh, 5000, 0, 8192, 4750000));
+
     hold_t h = {0};
     assert(!hold_update(&h, true, true, 120, 100, 0));
     assert(!hold_update(&h, true, true, 125, 105, HOLD_US-1));
@@ -84,6 +100,6 @@ int main(void)
     assert(!hold_update(&h, true, false, 0, 0, 13000000));
     assert(!hold_update(&h, true, true, 120, 100, 14000000));
     assert(!hold_update(&h, true, true, 120, 100, 15000000));
-    puts("PASS: UART and MCP detection, ID dispatch, debounce, no repeat, hold");
+    puts("PASS: module and microphone detection, shake filtering/cooldown, hold");
     return 0;
 }

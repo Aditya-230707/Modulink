@@ -98,6 +98,44 @@ static inline module_id_t reaction_dispatch(reaction_t *r, bool home,
     return id;
 }
 
+/* QMI8658C ±4g, 8192 counts/g. Two fast changes, not a steady tilt. */
+#define SHAKE_DELTA_COUNTS 4500
+#define SHAKE_WINDOW_US 500000LL
+#define SHAKE_MIN_GAP_US 70000LL
+#define SHAKE_DURATION_US 1600000LL
+#define SHAKE_COOLDOWN_US 2500000LL
+
+typedef struct {
+    bool initialized;
+    int16_t x, y, z;
+    int64_t last_sample, first_peak, cooldown_until;
+} shake_t;
+
+static inline bool shake_sample(shake_t *s, int16_t x, int16_t y, int16_t z,
+                                int64_t now)
+{
+    bool valid = s->initialized && now - s->last_sample <= 250000LL;
+    int64_t dx = (int32_t)x - s->x;
+    int64_t dy = (int32_t)y - s->y;
+    int64_t dz = (int32_t)z - s->z;
+    s->x = x; s->y = y; s->z = z;
+    s->initialized = true; s->last_sample = now;
+    if (!valid || now < s->cooldown_until) {
+        s->first_peak = 0;
+        return false;
+    }
+    if (s->first_peak && now - s->first_peak > SHAKE_WINDOW_US)
+        s->first_peak = 0;
+    if (dx*dx + dy*dy + dz*dz <
+        (int64_t)SHAKE_DELTA_COUNTS * SHAKE_DELTA_COUNTS)
+        return false;
+    if (!s->first_peak) { s->first_peak = now; return false; }
+    if (now - s->first_peak < SHAKE_MIN_GAP_US) return false;
+    s->first_peak = 0;
+    s->cooldown_until = now + SHAKE_COOLDOWN_US;
+    return true;
+}
+
 typedef struct {
     bool down, cancelled, fired;
     int x, y;

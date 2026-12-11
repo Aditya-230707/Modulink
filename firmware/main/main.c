@@ -73,6 +73,10 @@ static unsigned face_random = 0xa713592u;
 static unsigned face_expression;
 static unsigned rendered_hold_progress;
 static bool face_dirty = true;
+static bool imu_ready;
+static shake_t shake;
+static unsigned imu_failures, dizzy_phase;
+static int64_t imu_next_sample, imu_ready_at, dizzy_until;
 
 static unsigned rendered_camera_revision, rendered_audio_revision;
 static int list_page, selected_wifi = -1, keyboard_mode;
@@ -201,9 +205,9 @@ static void card(int x, int y, int w, int h)
 #define FACE_ORANGE 0xFD49
 #define FACE_DIM 0x4BEF
 
-/* The six expressions deliberately use only solid shapes and short strokes. */
+/* Expressions deliberately use only solid shapes and short strokes. */
 enum { FACE_NORMAL, FACE_HAPPY, FACE_SLEEPY, FACE_CURIOUS,
-       FACE_DETECTED, FACE_ERROR };
+       FACE_DETECTED, FACE_ERROR, FACE_DIZZY };
 
 static void ellipse(int cx, int cy, int rx, int ry, uint16_t color)
 {
@@ -248,9 +252,10 @@ static void draw_home(void)
                  (camera_link_state() == CAMERA_LINK_SENSOR_ERROR ||
                   camera_link_state() == CAMERA_LINK_UART_ERROR ||
                   camera_link_state() == CAMERA_LINK_CAPTURE_ERROR);
-    unsigned mood = detected ? FACE_DETECTED : error ? FACE_ERROR : face_expression;
+    unsigned mood = detected ? FACE_DETECTED : error ? FACE_ERROR :
+                    dizzy_until ? FACE_DIZZY : face_expression;
     uint16_t ink = mood == FACE_DETECTED ? FACE_GREEN :
-                   mood == FACE_ERROR ? FACE_ORANGE : FACE_CYAN;
+                   (mood == FACE_ERROR || mood == FACE_DIZZY) ? FACE_ORANGE : FACE_CYAN;
 
     /* Keep the face itself uncluttered like the supplied reference. */
     if (mood == FACE_NORMAL) {
@@ -279,6 +284,19 @@ static void draw_home(void)
         ellipse(169,131,21,21,ink);
         for (int x=-13; x<=13; ++x)
             ellipse(120+x,183-7*(13*13-x*x)/(13*13),3,3,ink);
+    } else if (mood == FACE_DIZZY) {
+        /* Wobble the face in opposite directions, not the physical device. */
+        int wobble = dizzy_phase % 2 ? 8 : -8;
+        for (int i = 0; i < 2; ++i) {
+            int cx = (i ? 169 : 71) + wobble;
+            int cy = 108 + ((i + dizzy_phase) % 2 ? 7 : -7);
+            stroke(cx-19,cy-19,cx+19,cy+19,5,ink);
+            stroke(cx+19,cy-19,cx-19,cy+19,5,ink);
+        }
+        for (int x = -22; x < 22; ++x) {
+            int y = ((x+22)/7) % 2 ? 181 : 190;
+            ellipse(120+wobble+x,y,3,3,ink);
+        }
     } else if (mood == FACE_DETECTED) {
         ellipse(71,106,32,47,ink); ellipse(169,106,32,47,ink);
         ellipse(120,183,16,20,ink);
@@ -295,7 +313,7 @@ static void draw_home(void)
     /* Small footer only; no large labels interrupt the expression. */
     center_text(230, mood == FACE_DETECTED ? "MODULE DETECTED" :
                      mood == FACE_ERROR ? "CONNECTION ERROR" :
-                     "MODULINK", 1, ink);
+                     mood == FACE_DIZZY ? "WOAH!" : "MODULINK", 1, ink);
     if (mood == FACE_DETECTED)
         center_text(244, target_name(reaction.pending), 1, FACE_DIM);
     else if (mood == FACE_ERROR)
@@ -422,6 +440,79 @@ static esp_err_t touch_init(void)
     return i2c_master_write_read_device(TOUCH_PORT, TOUCH_ADDR,
                                          &reg, 1, &count, 1,
                                          pdMS_TO_TICKS(100));
+}
+
+/* QMI8658C onboard IMU. Reuse the already-installed touch I2C bus.
+ * WHO_AM_I is checked before writes. Failure is nonfatal. */
+#define IMU_ADDR 0x6B
+static bool imu_write(uint8_t reg, uint8_t value)
+{
+    uint8_t data[] = {reg, value};
+    return i2c_master_write_to_device(TOUCH_PORT, IMU_ADDR, data, sizeof(data),
+                                      pdMS_TO_TICKS(20)) == ESP_OK;
+}
+
+static bool imu_read(uint8_t reg, uint8_t *data, size_t len)
+{
+    return i2c_master_write_read_device(TOUCH_PORT, IMU_ADDR, &reg, 1,
+                                        data, len, pdMS_TO_TICKS(20)) == ESP_OK;
+}
+
+static void imu_init(void)
+{
+    uint8_t who = 0;
+    /* CTRL7 disable, CTRL1 auto-increment little endian, CTRL2 ±4g/125Hz,
+     * CTRL7 accelerometer enable. No gyro or interrupt pin needed. */
+    imu_ready = imu_read(0x00, &who, 1) && who == 0x05 &&
+                imu_write(0x08, 0x00) && imu_write(0x02, 0x40) &&
+                imu_write(0x03, 0x16) && imu_write(0x08, 0x01);
+    imu_ready_at = esp_timer_get_time() + 200000;
+    if (imu_ready) ESP_LOGI(TAG, "QMI8658C ready at 0x6B; shake gesture enabled");
+    else ESP_LOGW(TAG, "QMI8658C unavailable; shake gesture disabled");
+}
+
+static int16_t imu_word(const uint8_t *p)
+{
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static void imu_tick(bool pressed, int64_t now)
+{
+    /* Do not animate over another app, a touch gesture or a module reaction. */
+    if (current_page != PAGE_HOME || pressed || recognized_target(reaction.pending)) {
+        shake.initialized = false;
+        shake.first_peak = 0;
+        if (dizzy_until) { dizzy_until = 0; face_dirty = true; }
+        return;
+    }
+    if (dizzy_until && now >= dizzy_until) {
+        dizzy_until = 0;
+        face_expression = FACE_NORMAL;
+        expression_at = now + 1800000;
+        face_dirty = true;
+    } else if (dizzy_until) {
+        unsigned phase = (unsigned)((SHAKE_DURATION_US - (dizzy_until-now))/120000);
+        if (phase != dizzy_phase) { dizzy_phase = phase; face_dirty = true; }
+    }
+    if (!imu_ready || now < imu_ready_at || now < imu_next_sample) return;
+    imu_next_sample = now + 45000;
+    uint8_t raw[6];
+    if (!imu_read(0x35, raw, sizeof(raw))) {
+        shake.initialized = false;
+        shake.first_peak = 0;
+        if (++imu_failures >= 3) {
+            imu_ready = false;
+            ESP_LOGW(TAG, "IMU communication lost; shake gesture disabled");
+        }
+        return;
+    }
+    imu_failures = 0;
+    if (shake_sample(&shake, imu_word(raw), imu_word(raw+2), imu_word(raw+4), now)) {
+        dizzy_until = now + SHAKE_DURATION_US;
+        dizzy_phase = 0;
+        face_dirty = true;
+        ESP_LOGI(TAG, "Shake detected; dizzy face");
+    }
 }
 
 static bool touch_read(int *x, int *y)
@@ -1068,7 +1159,7 @@ static void auto_module_tick(bool pressed, int64_t now)
 
 static void face_tick(int64_t now)
 {
-    if (now < expression_at || recognized_target(reaction.pending)) return;
+    if (now < expression_at || dizzy_until || recognized_target(reaction.pending)) return;
     if (face_expression != 0) {
         face_expression = 0;
         expression_at = now + 1800000 + face_random % 2400000;
@@ -1111,6 +1202,7 @@ void app_main(void)
         while (true) vTaskDelay(pdMS_TO_TICKS(1000));
     }
     ESP_LOGI(TAG, "CST816T detected on I2C address 0x15");
+    imu_init();
     bool was_pressed = false;
     while (true) {
         int x = 0, y = 0;
@@ -1136,6 +1228,7 @@ void app_main(void)
         radio_tick();
         modules_poll();
         auto_module_tick(pressed, esp_timer_get_time());
+        imu_tick(pressed, esp_timer_get_time());
         radio_snapshot(&radios);
         module = modules_snapshot();
         if (current_page == PAGE_HOME) {

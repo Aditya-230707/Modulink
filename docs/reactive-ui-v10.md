@@ -5,6 +5,11 @@ microphone driver, radio stack, MCP23017 manager and ESP-IDF configurations are
 unchanged. The controller's boot screen is now a small animated robot face.
 
 ## Interaction
+- Shake: the onboard QMI8658C at I2C address 0x6B detects two rapid acceleration
+  changes. On the idle face only, orange crossed eyes and a wobbling mouth
+  animate for 1.6 seconds. Module detections and touches take priority. Slow
+  tilts and isolated acceleration changes are filtered; cooldown is 2.5 seconds.
+  This is visual feedback, not physical vibration. Missing IMU is nonfatal.
 - Idle: randomized blinking, squint and glance expressions; no animation delay
   blocks the UI task. The face uses the existing LCD framebuffer.
 - A verified camera UART handshake or a stable MCP23017 connection starts an
@@ -47,7 +52,9 @@ unchanged. The controller's boot screen is now a small animated robot face.
    With power off, connect just the six INMP441 wires and reboot; speak normally
    during MIC CHECK. Expect a reaction and Audio page. Press Back; the page
    should not reopen. Repeat with microphone absent; no false detection.
-2. Hold center for 3 seconds. Controls should open once; check Back. Try
+2. With all wiring secured, gently shake the board on the idle face; expect a
+   brief dizzy animation and normal recovery. Slowly tilt it; no shake expected.
+   Hold center for 3 seconds. Controls should open once; check Back. Try
    a short touch, a drag, and the footer tap fallback.
 3. With power off, select each ID in turn using the existing v0.9 wiring:
    camera 001 = GPA2/GPA1 to GND, speaker 010 = GPA2/GPA0,
