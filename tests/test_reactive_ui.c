@@ -83,6 +83,25 @@ int main(void)
     assert(!shake_sample(&sh, -6000, 0, 8192, 4650000)); /* peak expired */
     assert(shake_sample(&sh, 5000, 0, 8192, 4750000));
 
+    /* Motion before the shake threshold already cancels an ongoing hold. */
+    shake_t conflict = {0};
+    hold_t moving = {0};
+    assert(!shake_sample(&conflict, 0, 0, 8192, 1000000));
+    assert(!hold_update(&moving, true, true, 120, 100, 1000000));
+    assert(!shake_sample(&conflict, 2300, 0, 8192, 1050000));
+    assert(shake_blocks_touch(&conflict, 1050000));
+    assert(!hold_update(&moving, !shake_blocks_touch(&conflict, 1050000),
+                        true, 120, 100, 1050000));
+    assert(!shake_blocks_touch(&conflict, 4000000));
+    assert(!hold_update(&moving, true, true, 120, 100, 4000000));
+    assert(!hold_update(&moving, true, false, 0, 0, 4100000));
+    assert(!hold_update(&moving, true, true, 120, 100, 4200000));
+    assert(hold_update(&moving, true, true, 120, 100, 7200000));
+    shake_t gentle = {0};
+    assert(!shake_sample(&gentle, 0, 0, 8192, 100000));
+    assert(!shake_sample(&gentle, 3500, 0, 8192, 135000));
+    assert(shake_sample(&gentle, -100, 0, 8192, 175000));
+
     hold_t h = {0};
     assert(!hold_update(&h, true, true, 120, 100, 0));
     assert(!hold_update(&h, true, true, 125, 105, HOLD_US-1));

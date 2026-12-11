@@ -7,7 +7,10 @@ unchanged. The controller's boot screen is now a small animated robot face.
 ## Interaction
 - Shake: the onboard QMI8658C at I2C address 0x6B detects two rapid acceleration
   changes. On the idle face only, orange crossed eyes and a wobbling mouth
-  animate for 1.6 seconds. Module detections and touches take priority. Slow
+  animate for 1.6 seconds. Module detections take priority. Motion cancels
+  an ongoing touch hold and blocks footer taps until still, preventing accidental
+  Controls navigation during a shake. Release and make a fresh stationary touch
+  for a deliberate hold. Slow
   tilts and isolated acceleration changes are filtered; cooldown is 2.5 seconds.
   This is visual feedback, not physical vibration. Missing IMU is nonfatal.
 - Idle: randomized blinking, squint and glance expressions; no animation delay

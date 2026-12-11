@@ -476,10 +476,11 @@ static int16_t imu_word(const uint8_t *p)
     return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-static void imu_tick(bool pressed, int64_t now)
+static void imu_tick(int64_t now)
 {
-    /* Do not animate over another app, a touch gesture or a module reaction. */
-    if (current_page != PAGE_HOME || pressed || recognized_target(reaction.pending)) {
+    /* Keep sampling even during touch, so a shake can cancel a false hold.
+     * Do not animate over apps or module reactions. */
+    if (current_page != PAGE_HOME || recognized_target(reaction.pending)) {
         shake.initialized = false;
         shake.first_peak = 0;
         if (dizzy_until) { dizzy_until = 0; face_dirty = true; }
@@ -495,7 +496,7 @@ static void imu_tick(bool pressed, int64_t now)
         if (phase != dizzy_phase) { dizzy_phase = phase; face_dirty = true; }
     }
     if (!imu_ready || now < imu_ready_at || now < imu_next_sample) return;
-    imu_next_sample = now + 45000;
+    imu_next_sample = now + 25000;
     uint8_t raw[6];
     if (!imu_read(0x35, raw, sizeof(raw))) {
         shake.initialized = false;
@@ -1208,13 +1209,16 @@ void app_main(void)
         int x = 0, y = 0;
         bool pressed = touch_read(&x, &y);
         int64_t now = esp_timer_get_time();
+        /* Motion is processed before touch, including during a reported press. */
+        imu_tick(now);
+        bool touch_allowed = !dizzy_until && !shake_blocks_touch(&shake, now);
         /* Footer tap is an accessible fallback if the controller cannot report
          * a continuous hold. The gesture remains the main face interaction. */
-        bool footer_tap = !pressed && was_pressed && current_page == PAGE_HOME &&
+        bool footer_tap = touch_allowed && !pressed && was_pressed && current_page == PAGE_HOME &&
                           !recognized_target(reaction.pending) &&
                           face_hold.down && !face_hold.cancelled && !face_hold.fired &&
                           face_hold.y >= 240 && now - face_hold.since < 600000;
-        if (hold_update(&face_hold, current_page == PAGE_HOME, pressed, x, y, now) || footer_tap) {
+        if (hold_update(&face_hold, current_page == PAGE_HOME && touch_allowed, pressed, x, y, now) || footer_tap) {
             reaction.pending = MODULE_NONE;
             current_page = PAGE_WIRELESS;
             ESP_LOGI(TAG, "Control centre opened");
@@ -1228,7 +1232,6 @@ void app_main(void)
         radio_tick();
         modules_poll();
         auto_module_tick(pressed, esp_timer_get_time());
-        imu_tick(pressed, esp_timer_get_time());
         radio_snapshot(&radios);
         module = modules_snapshot();
         if (current_page == PAGE_HOME) {
