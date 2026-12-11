@@ -369,7 +369,9 @@ static void draw_music(void)
     rect(0, 0, LCD_W, LCD_H, C_BG);
     rect(0, 0, LCD_W, 4, C_BLUE);
     button_at(12, 12, 56, 30, "BACK");
-    draw_text(80, 19, "MUSIC", 2, C_DARK);
+    bool speaker_module = module.expander_ready && module.stable &&
+                          module.id == MODULE_AUDIO;
+    draw_text(80, 19, speaker_module ? "SPEAKER" : "MUSIC", 2, C_DARK);
     rect(12, 51, 216, 1, C_BORDER);
     center_text(57, radios.music_ready ? "PHONE CONNECTED" : radios.music_mode ? "PAIRING / SETUP" : "PHONE NOT CONNECTED", 1, radios.music_ready ? C_GREEN : C_MUTED);
     button_at(12, 72, 216, 29, radios.music_mode ? (radios.ble == RADIO_CONNECTED ? "DISCONNECT" : "CANCEL PAIRING") : "PAIR PHONE");
@@ -379,7 +381,9 @@ static void draw_music(void)
     }
     char msg[32];
     snprintf(msg, sizeof(msg), "LAST: %s", music_last_command ? music_last_command : "NONE");
-    center_text(257, msg, 1, C_DARK);
+    center_text(253, msg, 1, C_DARK);
+    if (speaker_module)
+        center_text(267, "PAIR SPEAKER ON PHONE", 1, C_MUTED);
 }
 
 static void short_text(int x, int y, const char *s, size_t max, uint16_t color)
@@ -587,6 +591,8 @@ static void draw_modules(void)
             center_text(192, module.id == MODULE_NONE ? "NO MODULE ATTACHED" :
                         module.id == MODULE_UNKNOWN ? "UNRECOGNIZED ID" :
                         module.id == MODULE_MIC ? "MIC ID - OPEN AUDIO" :
+                        module.id == MODULE_CAMERA ? "CAMERA ID - OPEN CAMERA" :
+                        module.id == MODULE_AUDIO ? "SPEAKER ID - OPEN MUSIC" :
                         "ID OK - DRIVER PENDING", 1, C_MUTED);
         }
     }
@@ -723,9 +729,13 @@ static void handle_tap(int x, int y)
     }
     if (current_page >= 0) {
         if (hit(x,y,12,48,66,30)) {
-            if (current_page == 1) audio_stop();
+            if (current_page == 1) {
+                audio_stop();
+                auto_mic_started = false;
+            }
             current_page = PAGE_HOME; redraw();
         } else if (current_page == 1 && hit(x,y,18,240,204,32)) {
+            auto_mic_started = false; /* Manual control takes ownership. */
             if (audio_snapshot().running) audio_stop(); else audio_start();
             redraw();
         }
@@ -807,6 +817,19 @@ static void auto_module_tick(void)
     module_id_t id = valid ? detected.id : MODULE_NONE;
     bool changed = (valid != previous_module_stable) ||
                    (id != previous_module_id);
+    /* Dispatch on Modules entry even if the ID stabilized earlier. */
+    if (valid && current_page == 2) {
+        switch (id) {
+        case MODULE_CAMERA: current_page = 0; break;
+        case MODULE_MIC: current_page = 1; break;
+        case MODULE_AUDIO:
+            current_page = PAGE_MUSIC;
+            music_last_command = NULL;
+            break;
+        default: break;
+        }
+        if (current_page != 2) redraw();
+    }
     if (!changed) return;
 
     previous_module_stable = valid;
@@ -827,7 +850,6 @@ static void auto_module_tick(void)
     switch (id) {
     case MODULE_CAMERA:
         ESP_LOGI(TAG, "Camera identified; UART link status is checked by camera driver");
-        if (current_page == 2) current_page = 0;
         break;
     case MODULE_MIC:
         if (!audio_snapshot().running) {
@@ -835,7 +857,6 @@ static void auto_module_tick(void)
             if (!auto_mic_started)
                 ESP_LOGE(TAG, "Automatic microphone initialization failed");
         }
-        if (current_page == 2) current_page = 1;
         break;
     case MODULE_LED:
         ESP_LOGI(TAG, "LED module identified; MCP23017 output configured");
@@ -844,7 +865,8 @@ static void auto_module_tick(void)
         ESP_LOGI(TAG, "Button module identified; MCP23017 input monitored");
         break;
     case MODULE_AUDIO:
-        ESP_LOGW(TAG, "Audio output module identified; driver pending");
+        ESP_LOGI(TAG, "Speaker ID detected; BLE HID phone-mediated audio control");
+        /* Pairing remains explicit; the phone streams audio to the speaker. */
         break;
     case MODULE_NONE:
         ESP_LOGI(TAG, "No module attached");
@@ -857,7 +879,7 @@ static void auto_module_tick(void)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.8");
+    ESP_LOGI(TAG, "Starting Modulink interactive touch UI v0.9");
     lcd_init();
     camera_link_init();
     radio_init();
@@ -895,7 +917,8 @@ void app_main(void)
         module = modules_snapshot();
         if (current_page != PAGE_PASSWORD &&
             (radios.revision != rendered_revision ||
-             (current_page == 2 && module.revision != rendered_module_revision) ||
+             ((current_page == 2 || current_page == PAGE_MUSIC) &&
+               module.revision != rendered_module_revision) ||
              (current_page == 0 && camera_link_revision() != rendered_camera_revision) ||
              (current_page == 1 && audio_snapshot().revision != rendered_audio_revision))) redraw();
         vTaskDelay(pdMS_TO_TICKS(35));
