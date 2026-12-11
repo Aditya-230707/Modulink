@@ -1054,6 +1054,7 @@ void app_main(void)
         if (current_page == PAGE_HOME) {
             face_tick(esp_timer_get_time());
             if (face_dirty || module.revision != rendered_module_revision ||
+                camera_link_revision() != rendered_camera_revision ||
                 rendered_hold_progress != hold_progress()) {
                 face_dirty = false;
                 redraw();
