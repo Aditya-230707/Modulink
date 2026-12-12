@@ -44,6 +44,9 @@ unchanged. The controller's boot screen is now a small animated robot face.
   ID loss. Manual mic can also be controlled using START/STOP.
 - Speaker uses the existing BLE HID media remote: pair MODULINK with Android,
   pair the speaker with Android separately. Android streams the audio.
+  Tap the full-width PAIR PHONE button below the record, then select
+  MODULINK Music in Android Bluetooth settings. The same button displays
+  CANCEL PAIRING or DISCONNECT when appropriate.
   The central Play/Pause button sends consumer HID usage 0x00CD on each tap;
   the phone decides whether to play or pause. The vinyl and icon are local
   command-driven feedback, not live playback state. The ESP32-S3 lacks

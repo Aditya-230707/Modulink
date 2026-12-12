@@ -552,10 +552,10 @@ static void button_at(int x, int y, int w, int h, const char *label)
 #define MUSIC_INK    0xE77F
 #define MUSIC_MUTED  0x8CBA
 #define MUSIC_ACCENT FACE_CYAN
-#define MUSIC_PAIR_X 96
-#define MUSIC_PAIR_Y 87
-#define MUSIC_PAIR_W 124
-#define MUSIC_PAIR_H 26
+#define MUSIC_PAIR_X 12
+#define MUSIC_PAIR_Y 124
+#define MUSIC_PAIR_W 216
+#define MUSIC_PAIR_H 28
 #define VINYL_X 52
 #define VINYL_Y 84
 #define VINYL_R 32
@@ -570,11 +570,11 @@ typedef struct {
 } music_button_t;
 
 static const music_button_t music_buttons[] = {
-    {12,  136, 56, 58, "PREV",  "PREVIOUS",    0xb6},
-    {74,  136, 92, 58, "PLAY/PAUSE", "PLAY/PAUSE", RADIO_MEDIA_PLAY_PAUSE},
-    {172, 136, 56, 58, "NEXT",  "NEXT",        0xb5},
-    {12,  218, 104, 34, "VOL -", "VOLUME_DOWN", 0xea},
-    {124, 218, 104, 34, "VOL +", "VOLUME_UP",   0xe9},
+    {12,  167, 56, 49, "PREV",  "PREVIOUS",    0xb6},
+    {74,  167, 92, 49, "PLAY/PAUSE", "PLAY/PAUSE", RADIO_MEDIA_PLAY_PAUSE},
+    {172, 167, 56, 49, "NEXT",  "NEXT",        0xb5},
+    {12,  231, 104, 28, "VOL -", "VOLUME_DOWN", 0xea},
+    {124, 231, 104, 28, "VOL +", "VOLUME_UP",   0xe9},
 };
 
 static void music_round(int x, int y, int w, int h, int r, uint16_t color)
@@ -686,16 +686,19 @@ static void draw_music(void)
     draw_text(103,57,radios.music_ready ? "PHONE CONNECTED" :
               radios.music_mode ? "PAIRING / SETUP" : "PHONE OFFLINE",1,link_ink);
     draw_text(96,71,"BLUETOOTH REMOTE",1,MUSIC_MUTED);
+    draw_text(96,88,radios.music_ready ? "MEDIA KEYS READY" :
+              radios.music_mode ? "OPEN PHONE BT" : "PAIR TO BEGIN",1,MUSIC_MUTED);
     const char *pair_label = radios.music_mode ?
         (radios.ble == RADIO_CONNECTED ? "DISCONNECT" : "CANCEL PAIRING") :
         "PAIR PHONE";
     music_round(MUSIC_PAIR_X,MUSIC_PAIR_Y,MUSIC_PAIR_W,MUSIC_PAIR_H,9,
                 radios.music_mode ? MUSIC_EDGE : MUSIC_ACCENT);
-    music_label(MUSIC_PAIR_X,MUSIC_PAIR_Y+9,MUSIC_PAIR_W,pair_label,
-                radios.music_mode ? MUSIC_INK : MUSIC_BG);
+    draw_text(MUSIC_PAIR_X+(MUSIC_PAIR_W-(int)strlen(pair_label)*12)/2,
+              MUSIC_PAIR_Y+7,pair_label,2,
+              radios.music_mode ? MUSIC_INK : MUSIC_BG);
 
-    draw_text(12,124,"PLAYBACK",1,MUSIC_MUTED);
-    rect(72,127,156,1,MUSIC_EDGE);
+    draw_text(12,156,"PLAYBACK",1,MUSIC_MUTED);
+    rect(72,159,156,1,MUSIC_EDGE);
     for (size_t i=0;i<sizeof(music_buttons)/sizeof(music_buttons[0]);++i) {
         const music_button_t *b=&music_buttons[i];
         bool sent = music_last_command && !strcmp(music_last_command,b->command);
@@ -705,23 +708,23 @@ static void draw_music(void)
         music_round(b->x,b->y,b->w,b->h,10,sent ? MUSIC_ACCENT : MUSIC_EDGE);
         music_round(b->x+1,b->y+1,b->w-2,b->h-2,9,fill);
         if (b->usage == 0xea || b->usage == 0xe9) {
-            music_icon(b->usage,b->x+22,b->y+17,ink);
-            music_label(b->x+36,b->y+13,b->w-39,b->label,ink);
+            music_icon(b->usage,b->x+22,b->y+14,ink);
+            music_label(b->x+36,b->y+10,b->w-39,b->label,ink);
         } else {
-            music_icon(b->usage,b->x+b->w/2,b->y+21,ink);
-            music_label(b->x,b->y+43,b->w,b->label,ink);
+            music_icon(b->usage,b->x+b->w/2,b->y+18,ink);
+            music_label(b->x,b->y+36,b->w,b->label,ink);
         }
     }
-    draw_text(12,205,"VOLUME",1,MUSIC_MUTED);
-    rect(60,208,168,1,MUSIC_EDGE);
+    draw_text(12,220,"VOLUME",1,MUSIC_MUTED);
+    rect(60,223,168,1,MUSIC_EDGE);
     char msg[38];
     if (music_last_command && !strcmp(music_last_command,"NOT READY"))
         snprintf(msg,sizeof(msg),"PAIR PHONE FIRST");
     else if (music_last_command)
         snprintf(msg,sizeof(msg),"SENT: %s",music_last_command);
     else snprintf(msg,sizeof(msg),"%s",radios.music_ready ? "READY FOR COMMANDS" : "CONNECT PHONE TO START");
-    center_text(257,msg,1,radios.music_ready ? MUSIC_ACCENT : MUSIC_MUTED);
-    center_text(269,"AUDIO VIA PHONE BLUETOOTH",1,MUSIC_MUTED);
+    center_text(263,msg,1,radios.music_ready ? MUSIC_ACCENT : MUSIC_MUTED);
+    center_text(273,"AUDIO VIA PHONE BLUETOOTH",1,MUSIC_MUTED);
 }
 
 /* Refresh only the record rectangle. Use existing DMA strip and wait for
