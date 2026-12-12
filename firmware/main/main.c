@@ -570,10 +570,9 @@ typedef struct {
 } music_button_t;
 
 static const music_button_t music_buttons[] = {
-    {12,  136, 48, 58, "PREV",  "PREVIOUS",    0xb6},
-    {66,  136, 51, 58, "PLAY",  "PLAY",        0xb0},
-    {123, 136, 51, 58, "PAUSE", "PAUSE",       0xb1},
-    {180, 136, 48, 58, "NEXT",  "NEXT",        0xb5},
+    {12,  136, 56, 58, "PREV",  "PREVIOUS",    0xb6},
+    {74,  136, 92, 58, "PLAY/PAUSE", "PLAY/PAUSE", RADIO_MEDIA_PLAY_PAUSE},
+    {172, 136, 56, 58, "NEXT",  "NEXT",        0xb5},
     {12,  218, 104, 34, "VOL -", "VOLUME_DOWN", 0xea},
     {124, 218, 104, 34, "VOL +", "VOLUME_UP",   0xe9},
 };
@@ -605,10 +604,12 @@ static void music_triangle(int cx, int cy, bool right, int scale, uint16_t ink)
 static void music_icon(uint16_t usage, int cx, int cy, uint16_t ink)
 {
     switch (usage) {
-    case 0xb0: music_triangle(cx+1,cy,true,11,ink); break;
-    case 0xb1:
-        music_round(cx-8,cy-11,5,23,2,ink);
-        music_round(cx+3,cy-11,5,23,2,ink);
+    case RADIO_MEDIA_PLAY_PAUSE:
+        /* Local animation hint only. The phone decides actual play/pause. */
+        if (radios.music_ready && vinyl_spinning) {
+            music_round(cx-8,cy-11,5,23,2,ink);
+            music_round(cx+3,cy-11,5,23,2,ink);
+        } else music_triangle(cx+1,cy,true,11,ink);
         break;
     case 0xb6:
         rect(cx-12,cy-9,3,19,ink);
@@ -698,7 +699,7 @@ static void draw_music(void)
     for (size_t i=0;i<sizeof(music_buttons)/sizeof(music_buttons[0]);++i) {
         const music_button_t *b=&music_buttons[i];
         bool sent = music_last_command && !strcmp(music_last_command,b->command);
-        bool prominent = b->usage == 0xb0 && radios.music_ready;
+        bool prominent = b->usage == RADIO_MEDIA_PLAY_PAUSE && radios.music_ready;
         uint16_t fill = prominent ? MUSIC_ACCENT : MUSIC_PANEL;
         uint16_t ink = prominent ? MUSIC_BG : radios.music_ready ? MUSIC_INK : MUSIC_MUTED;
         music_round(b->x,b->y,b->w,b->h,10,sent ? MUSIC_ACCENT : MUSIC_EDGE);
@@ -1123,10 +1124,10 @@ static void handle_tap(int x, int y)
             if (hit(x,y,b->x,b->y,b->w,b->h)) {
                 bool sent = radio_music_send(b->usage);
                 music_last_command = sent ? b->command : "NOT READY";
-                if (sent && b->usage == 0xb0) {
-                    vinyl_spinning = true;
+                if (sent && b->usage == RADIO_MEDIA_PLAY_PAUSE) {
+                    vinyl_spinning = !vinyl_spinning;
                     vinyl_next_frame = esp_timer_get_time()+VINYL_FRAME_US;
-                } else if (sent && b->usage == 0xb1) vinyl_spinning = false;
+                }
                 redraw();
                 return;
             }

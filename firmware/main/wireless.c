@@ -402,7 +402,9 @@ static int music_notify(uint16_t handle, uint16_t usage)
 }
 bool radio_music_send(uint16_t usage)
 {
-    if (usage != 0xb0 && usage != 0xb1 && usage != 0xb5 && usage != 0xb6 &&
+    /* Android media remotes use the consumer-page Play/Pause toggle (0xCD). */
+    if (usage != RADIO_MEDIA_PLAY_PAUSE && usage != 0xb0 && usage != 0xb1 &&
+        usage != 0xb5 && usage != 0xb6 &&
         usage != 0xe9 && usage != 0xea) return false;
     enter();
     if (!status.music_ready || music_release_pending) { leave(); return false; }

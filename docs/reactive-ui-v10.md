@@ -43,8 +43,11 @@ unchanged. The controller's boot screen is now a small animated robot face.
 - Automatically opened microphone starts on app entry and stops on Back or
   ID loss. Manual mic can also be controlled using START/STOP.
 - Speaker uses the existing BLE HID media remote: pair MODULINK with Android,
-  pair the speaker with Android separately. Android streams the audio; the
-  ESP32-S3 lacks Bluetooth Classic A2DP. Phone HID connected does not prove
+  pair the speaker with Android separately. Android streams the audio.
+  The central Play/Pause button sends consumer HID usage 0x00CD on each tap;
+  the phone decides whether to play or pause. The vinyl and icon are local
+  command-driven feedback, not live playback state. The ESP32-S3 lacks
+  Bluetooth Classic A2DP. Phone HID connected does not prove
   the speaker is connected. No new direct audio streaming support is added.
 
 ## Safe hardware acceptance tests
